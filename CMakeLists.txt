@@ -41,11 +41,17 @@ if(OS_WINDOWS)
     set_target_properties(bdsm-link-obs PROPERTIES PREFIX "")
 endif()
 
-# Instalação do plugin
+# Instalação do plugin e dependências do Qt6
 install(TARGETS bdsm-link-obs
     LIBRARY DESTINATION obs-plugins/64bit
     RUNTIME DESTINATION obs-plugins/64bit
 )
+
+if(OS_WINDOWS)
+    # Copiar DLLs extras do Qt6 que o OBS padrão não possui
+    install(FILES "${Qt6_DIR}/bin/Qt6WebSockets.dll" DESTINATION obs-plugins/64bit)
+    install(FILES "${Qt6_DIR}/bin/Qt6Network.dll" DESTINATION obs-plugins/64bit)
+endif()
 
 # Configuração do Gerador de Instalador (CPack)
 set(CPACK_PACKAGE_NAME "BragaLink-OBS")
