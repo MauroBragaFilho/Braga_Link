@@ -47,9 +47,14 @@ jobs:
         run: |
           $WORKSPACE = "${{ github.workspace }}".Replace('\', '/')
           $QT_DIR = "${{ env.Qt6_DIR }}".Replace('\', '/')
+          
+          $EXTRA_PATHS = Get-ChildItem -Path "$WORKSPACE/obs-deps", "$WORKSPACE/obs-studio" -Recurse -Filter "*.cmake" | Select-Object -ExpandProperty DirectoryName -Unique | ForEach-Object { $_.Replace('\', '/') }
+          $ALL_PREFIX = ($EXTRA_PATHS + "$WORKSPACE/obs-deps" + "$WORKSPACE/obs-studio/build/libobs") -join ';'
+          $ALL_MODULE = ($EXTRA_PATHS + "$WORKSPACE/obs-studio/cmake/Modules") -join ';'
+
           New-Item -Path build -ItemType Directory -Force
           cd build
-          cmake -A x64 -DCMAKE_PREFIX_PATH="$WORKSPACE/obs-deps" -DCMAKE_MODULE_PATH="$WORKSPACE/obs-studio/cmake/Modules" -DQt6_DIR="$QT_DIR" -Dlibobs_DIR="$WORKSPACE/obs-studio/build/libobs" ..
+          cmake -A x64 "-DCMAKE_PREFIX_PATH=$ALL_PREFIX" "-DCMAKE_MODULE_PATH=$ALL_MODULE" "-DQt6_DIR=$QT_DIR" "-Dlibobs_DIR=$WORKSPACE/obs-studio/build/libobs" ..
 
       - name: Build Plugin
         run: |
