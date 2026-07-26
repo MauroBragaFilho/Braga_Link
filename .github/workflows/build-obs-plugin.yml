@@ -1,0 +1,54 @@
+name: Build OBS Plugin
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'PLUGIN OBS/**'
+      - '.github/workflows/build-obs-plugin.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Setup Qt
+        uses: jurplel/install-qt-action@v3
+        with:
+          version: '6.5.3'
+          arch: 'win64_msvc2019_64'
+          modules: 'qtwebsockets qtnetwork'
+
+      - name: Download Pre-built OBS SDK
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/releases/download/30.0.2/obs-studio-30.0.2-windows-pdb.zip" -OutFile obs-sdk.zip
+          Expand-Archive obs-sdk.zip -DestinationPath obs-sdk
+          # Mapeando estrutura para que o CMake consiga achar a dll/includes
+
+      - name: Configure CMake
+        run: |
+          cd "PLUGIN OBS"
+          mkdir build
+          cd build
+          cmake -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-sdk" ..
+
+      - name: Build Plugin
+        run: |
+          cd "PLUGIN OBS/build"
+          cmake --build . --config Release
+
+      - name: Package Plugin (CPack)
+        run: |
+          cd "PLUGIN OBS/build"
+          cpack -G "ZIP" -C Release
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: BragaLink-OBS-Windows
+          path: PLUGIN OBS/build/*.zip
