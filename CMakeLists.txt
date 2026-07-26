@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    add_compile_options(/std:c++17 /Zc:__cplusplus)
+    add_compile_options(/std:c++17 /Zc:__cplusplus /FI"${CMAKE_CURRENT_SOURCE_DIR}/src/msvc_compat.h")
     add_definitions(-D_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
 endif()
 
