@@ -45,7 +45,7 @@ jobs:
 
       - name: Configure CMake for Plugin
         run: |
-          mkdir build
+          New-Item -Path build -ItemType Directory -Force
           cd build
           cmake -A x64 -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-studio/build/libobs" ..
 
