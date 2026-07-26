@@ -47,7 +47,7 @@ jobs:
         run: |
           New-Item -Path build -ItemType Directory -Force
           cd build
-          cmake -A x64 -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-studio/build/libobs" ..
+          cmake -A x64 -DCMAKE_PREFIX_PATH="${{ github.workspace }}/obs-deps" -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-studio/build/libobs" ..
 
       - name: Build Plugin
         run: |
