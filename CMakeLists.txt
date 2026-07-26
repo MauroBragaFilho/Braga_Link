@@ -2,6 +2,14 @@ cmake_minimum_required(VERSION 3.16...3.22)
 
 project(bdsm-link-obs VERSION 1.0.0)
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(MSVC)
+    add_compile_options(/std:c++17 /Zc:__cplusplus)
+    add_definitions(-D_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
+endif()
+
 # Procurar pelo OBS Studio (necessário ter o SDK ou source code)
 find_package(libobs REQUIRED)
 find_package(Qt6 COMPONENTS Widgets WebSockets Network REQUIRED)
