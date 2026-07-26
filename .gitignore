@@ -1,7 +1,0 @@
-build/
-obs-studio/
-obs-sdk/
-*.dll
-*.exe
-*.zip
-*.pdb
