@@ -24,17 +24,29 @@ jobs:
           arch: 'win64_msvc2019_64'
           modules: 'qtwebsockets'
 
-      - name: Download Pre-built OBS SDK
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/releases/download/30.0.2/obs-studio-30.0.2-windows-pdb.zip" -OutFile obs-sdk.zip
-          Expand-Archive obs-sdk.zip -DestinationPath obs-sdk
-          # Mapeando estrutura para que o CMake consiga achar a dll/includes
+      - name: Checkout OBS Studio source
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-studio
+          path: obs-studio
+          submodules: recursive
 
-      - name: Configure CMake
+      - name: Download OBS Dependencies
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-deps/releases/download/2024-03-26/windows-deps-2024-03-26-x64.zip" -OutFile deps.zip
+          Expand-Archive deps.zip -DestinationPath obs-deps
+
+      - name: Build libobs (Core)
+        run: |
+          cd obs-studio
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DDepsPath="${{ github.workspace }}/obs-deps" -DENABLE_UI=OFF -DENABLE_PLUGINS=OFF
+          cmake --build build --config Release --parallel
+
+      - name: Configure CMake for Plugin
         run: |
           mkdir build
           cd build
-          cmake -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-sdk" ..
+          cmake -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-studio/build/libobs" ..
 
       - name: Build Plugin
         run: |
