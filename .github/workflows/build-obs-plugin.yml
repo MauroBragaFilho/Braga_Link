@@ -33,7 +33,7 @@ jobs:
 
       - name: Download OBS Dependencies
         run: |
-          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-deps/releases/download/2024-03-26/windows-deps-2024-03-26-x64.zip" -OutFile deps.zip
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-deps/releases/download/2026-07-15/windows-deps-2026-07-15-x64.zip" -OutFile deps.zip
           Expand-Archive deps.zip -DestinationPath obs-deps
 
       - name: Build libobs (Core)
