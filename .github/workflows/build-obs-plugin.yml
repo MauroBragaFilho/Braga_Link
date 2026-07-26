@@ -45,9 +45,11 @@ jobs:
 
       - name: Configure CMake for Plugin
         run: |
+          $WORKSPACE = "${{ github.workspace }}".Replace('\', '/')
+          $QT_DIR = "${{ env.Qt6_DIR }}".Replace('\', '/')
           New-Item -Path build -ItemType Directory -Force
           cd build
-          cmake -A x64 -DCMAKE_PREFIX_PATH="${{ github.workspace }}/obs-deps" -DCMAKE_MODULE_PATH="${{ github.workspace }}/obs-studio/cmake/Modules" -DQt6_DIR="${{ env.Qt6_DIR }}" -Dlibobs_DIR="${{ github.workspace }}/obs-studio/build/libobs" ..
+          cmake -A x64 -DCMAKE_PREFIX_PATH="$WORKSPACE/obs-deps" -DCMAKE_MODULE_PATH="$WORKSPACE/obs-studio/cmake/Modules" -DQt6_DIR="$QT_DIR" -Dlibobs_DIR="$WORKSPACE/obs-studio/build/libobs" ..
 
       - name: Build Plugin
         run: |
