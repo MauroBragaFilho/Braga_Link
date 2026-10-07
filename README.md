@@ -330,3 +330,8 @@ Conferidos contra os headers do OBS 32.2.2 (assinaturas): `obs_frontend_add_dock
 
 GPL-2.0-or-later (o plugin é vinculado ao libobs, GPL-2.0-or-later). Texto em [`LICENSE`](LICENSE).
 Estrutura de build derivada do [obs-plugintemplate](https://github.com/obsproject/obs-plugintemplate) (GPL-2.0).
+
+## Script Python de referência
+
+A pasta [`scripts-python/`](scripts-python/) guarda a primeira implementação do BDSM Link para o OBS, em Python puro (funciona no OBS via *Ferramentas > Scripts*), com 68 testes e um celular simulado (`tests/fake_phone.py`) que segue o protocolo do app. Serve como referência do protocolo e para testar sem celular. **Não use o script junto com o plugin nativo**: os dois enviam tally.
+Testes: `py -3 -m unittest discover -s scripts-python/tests -v`.

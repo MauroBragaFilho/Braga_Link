@@ -8,3 +8,7 @@ release/
 
 # Cache do numero de build do template
 /cmake/.CMakeBuildNumber
+
+# Python
+__pycache__/
+*.pyc
