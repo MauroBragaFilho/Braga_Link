@@ -1,67 +1,73 @@
-cmake_minimum_required(VERSION 3.16...3.22)
+cmake_minimum_required(VERSION 3.28...3.30)
 
-project(bdsm-link-obs VERSION 1.0.0)
-
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-if(MSVC)
-    add_compile_options(/std:c++17 /Zc:__cplusplus /FI"${CMAKE_CURRENT_SOURCE_DIR}/src/msvc_compat.h")
-    add_definitions(-D_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
+# Modo "somente testes": logica pura (core/) + testes, sem OBS/Qt/MSVC do template.
+# Uso: cmake --preset tests-only && cmake --build --preset tests-only && ctest --preset tests-only
+option(BDSM_TESTS_ONLY "Compila apenas core/ e tests/ (sem OBS e sem Qt)" OFF)
+if(BDSM_TESTS_ONLY)
+  project(bdsm-link-tests LANGUAGES CXX)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  enable_testing()
+  add_subdirectory(core)
+  add_subdirectory(tests)
+  return()
 endif()
 
-# Procurar pelo OBS Studio (necessário ter o SDK ou source code)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
+
+project(${_name} VERSION ${_version})
+
+option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
+option(ENABLE_QT "Use Qt functionality" ON)
+option(BDSM_BUILD_TESTS "Compila e registra os testes da logica pura (CTest)" ON)
+
+include(compilerconfig)
+include(defaults)
+include(helpers)
+
+# Logica pura (JSON, LinkState, tally, WebSocket, pareamento, mDNS, armazenamento)
+add_subdirectory(core)
+
+if(BDSM_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
+add_library(${CMAKE_PROJECT_NAME} MODULE)
+
 find_package(libobs REQUIRED)
-find_package(Qt6 COMPONENTS Widgets WebSockets Network REQUIRED)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
-# Arquivos fonte do plugin
-set(PLUGIN_SOURCES
-    src/bdsm-link-plugin.cpp
-    src/bdsm-link-dock.cpp
-    src/bdsm-link-dock.hpp
+find_package(obs-frontend-api REQUIRED)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
+
+# Qt6 pre-compilado do obs-deps (Core, Gui, Widgets, Network...). NAO traz Qt WebSockets:
+# o WebSocket e feito em core/ws_codec sobre QTcpSocket.
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Network)
+set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
+
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE bdsm-core)
+
+target_sources(
+  ${CMAKE_PROJECT_NAME}
+  PRIVATE
+    src/plugin-main.cpp
+    src/bdsm_dock.cpp
+    src/bdsm_dock.hpp
+    src/device_manager.cpp
+    src/device_manager.hpp
+    src/link_connection.cpp
+    src/link_connection.hpp
+    src/link_types.hpp
+    src/mdns_discovery.cpp
+    src/mdns_discovery.hpp
+    src/obs_ndi_integration.cpp
+    src/obs_ndi_integration.hpp
+    src/obs_scene_graph.cpp
+    src/obs_scene_graph.hpp
+    src/tally_controller.cpp
+    src/tally_controller.hpp
 )
 
-# Criar biblioteca compartilhada do módulo OBS
-add_library(bdsm-link-obs MODULE ${PLUGIN_SOURCES})
-
-# Configurar diretórios de include do OBS e Qt
-target_link_libraries(bdsm-link-obs
-    PRIVATE
-        OBS::libobs
-        Qt6::Widgets
-        Qt6::WebSockets
-        Qt6::Network
-)
-
-# Habilitar MOC do Qt
-set_target_properties(bdsm-link-obs PROPERTIES AUTOMOC ON)
-
-# Configurar opções para Windows/Mac/Linux
-if(OS_WINDOWS)
-    set_target_properties(bdsm-link-obs PROPERTIES PREFIX "")
-endif()
-
-# Instalação do plugin e dependências do Qt6
-install(TARGETS bdsm-link-obs
-    LIBRARY DESTINATION obs-plugins/64bit
-    RUNTIME DESTINATION obs-plugins/64bit
-)
-
-if(OS_WINDOWS)
-    # Copiar DLLs extras do Qt6 que o OBS padrão não possui
-    install(FILES "${Qt6_DIR}/bin/Qt6WebSockets.dll" DESTINATION obs-plugins/64bit)
-    install(FILES "${Qt6_DIR}/bin/Qt6Network.dll" DESTINATION obs-plugins/64bit)
-endif()
-
-# Configuração do Gerador de Instalador (CPack)
-set(CPACK_PACKAGE_NAME "BragaLink-OBS")
-set(CPACK_PACKAGE_VENDOR "Braga Digital Studio")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Braga Link - Monitor Plugin for OBS")
-set(CPACK_PACKAGE_VERSION "1.0.0")
-set(CPACK_GENERATOR "NSIS;ZIP")
-
-# Variáveis do NSIS
-set(CPACK_NSIS_DISPLAY_NAME "Braga Link OBS Plugin")
-set(CPACK_NSIS_PACKAGE_NAME "Braga Link")
-
-include(CPack)
+set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
