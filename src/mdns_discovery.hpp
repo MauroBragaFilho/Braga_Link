@@ -22,6 +22,8 @@ public:
 	~MdnsDiscovery() override;
 
 	bool running() const { return running_; }
+	// A ultima busca nem conseguiu abrir o socket (diferente de "buscou e nao achou ninguem").
+	bool failed() const { return failed_; }
 	// Procura por `timeoutMs` (padrao 3 s) e emite finished(). Ignorado se ja estiver rodando.
 	void start(int timeoutMs = 3000);
 
@@ -37,6 +39,7 @@ private:
 	QTimer resend_;
 	QTimer done_;
 	bool running_ = false;
+	bool failed_ = false;
 	int sent_ = 0;
 	std::map<std::string, bdsm::ServiceInstance> found_;
 };

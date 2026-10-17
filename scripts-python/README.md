@@ -83,3 +83,20 @@ py -3 -m unittest discover -s scripts-python/tests -v
 ```
 
 Os testes cobrem pareamento (aprovado, recusado, expirado, 429, 400/413), reconexão, 401→reparear, persistência/DPAPI, WebSocket, mDNS, tally (cena simples, aninhada, grupo, Modo Estúdio, dois celulares, mapeamento), bateria e um *smoke* do script com `obspython` falso.
+
+## Simulador da fonte BSP (`bsp_source_sim.py`)
+
+`bsp_source_sim.py` simula a **fonte** (o celular) do protocolo **BSP v2** para testar o receptor do plugin sem celular. Só stdlib do Python 3.12; o `ffmpeg` (executável externo) é usado para gerar o vídeo H.264 e o áudio AAC de teste (`--ffmpeg` aponta para ele; também procura em `%LOCALAPPDATA%\ffmpeg\bin`).
+
+```
+py -3 scripts-python/bsp_source_sim.py --token meu-token --mdns --name Scorpio          # servidor (TCP 7070, retorno UDP 7071)
+py -3 scripts-python/bsp_source_sim.py --token meu-token --no-aead --loss 3 --jitter 20 --seed 7
+py -3 scripts-python/bsp_source_sim.py --selftest                                       # vetores NIST/RFC (codigo 0 = ok)
+py -3 -m unittest discover -s scripts-python/tests -p "test_bsp_source_sim.py" -v       # 46 testes
+```
+
+- **AEAD**: a stdlib não tem AES-GCM, então o simulador traz **AES-128-GCM em Python puro** (validado com NIST/RFC e cruzado com o `crypto` do Node). Rende uns 1,5 a 6 Mbit/s (conforme a CPU): use `--bitrate-kbps` baixo com AEAD ou `--no-aead`.
+- **Falhas**: `--loss`, `--burst-loss`, `--reorder`, `--duplicate`, `--jitter`, `--seed`; `--stop-after/--start-after` (STOP/START) e `--format-change-after` (FORMAT).
+- **Capturas** (sem rede, determinísticas): `--dump-capture DIR` grava `NOME.bin` (datagramas e linhas de controle) e `NOME.json` (WELCOME, nonces, hash de cada quadro/AU esperado). Os arquivos de `tests/data/` foram gerados assim e são lidos por `tests/test_bsp_pipeline.cpp`. `--verify-capture BASE` confere uma captura.
+- O cabeçalho do módulo documenta as **decisões onde a especificação é ambígua** (prova do HELLO, derivação do `salt32`, formato do SR, retorno binário). Veja também a tabela no `README.md` da raiz.
+- Teste ponta a ponta do `core/` em C++ contra este simulador: `bash tools/run-bsp-e2e.sh` (na raiz).

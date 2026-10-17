@@ -1,24 +1,30 @@
-// Dock do OBS (View > Docks > "BDSM Link"): lista os celulares BDSM com estado
-// de conexao, bateria, lente, fonte, FPS, REC, tally e o seletor da fonte NDI.
+// Dock do OBS (View > Docks > "BDSM Link"): lista compacta dos celulares BDSM com estado, bateria,
+// sinal Wi-Fi, a acao principal "Adicionar ao OBS" e o pareamento. Acoes secundarias (fonte do tally,
+// BSP, esquecer, remover) ficam no menu de cada linha. Detalhes tecnicos nao aparecem na lista.
 #pragma once
 
 #include <QFrame>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "bsp_link.hpp"
+#include "bsp_manager.hpp"
 #include "mdns.hpp"
 #include "ndi_link.hpp"
 
-class QComboBox;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QScrollArea;
+class QToolButton;
 class QVBoxLayout;
 
 namespace bdsm_qt {
@@ -37,12 +43,49 @@ struct NdiCardInfo {
 	bdsm::AddPlan plan;    // decisao pura: criar / reutilizar / ja esta na cena / NDI desligado
 };
 
-// Cartao de UM celular.
+// O que o cartao mostra sobre o BSP (calculado pelo dock a cada atualizacao).
+struct BspCardInfo {
+	bdsm::bsp::BspIndicator indicator = bdsm::bsp::BspIndicator::Off;
+	std::optional<BspLiveStatus> live; // sessao BSP deste celular (se houver fonte)
+	QString targetScene;               // cena que receberia a fonte
+	bdsm::bsp::BspAddPlan plan;        // criar / reutilizar / ja esta na cena
+};
+
+// Barras de sinal Wi-Fi (0..4). `level < 0` = sem leitura (desenha tudo apagado).
+class SignalBars : public QWidget {
+public:
+	explicit SignalBars(QWidget *parent = nullptr);
+	void setLevel(int level);
+	QSize sizeHint() const override { return QSize(18, 14); }
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	int level_ = -1;
+};
+
+// Icone de bateria com preenchimento proporcional. `percent < 0` = sem leitura.
+class BatteryGauge : public QWidget {
+public:
+	explicit BatteryGauge(QWidget *parent = nullptr);
+	void setValue(int percent, bool charging);
+	QSize sizeHint() const override { return QSize(26, 14); }
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	int percent_ = -1;
+	bool charging_ = false;
+};
+
+// Cartao compacto de UM celular.
 class DeviceCard : public QFrame {
 	Q_OBJECT
 public:
 	explicit DeviceCard(const std::string &key, QWidget *parent = nullptr);
-	void update(const Device &d, const QStringList &ndiNames, const NdiCardInfo &ndi);
+	void update(const Device &d, const QStringList &ndiNames, const NdiCardInfo &ndi, const BspCardInfo &bsp);
 
 signals:
 	void pairClicked(const std::string &key);
@@ -50,14 +93,30 @@ signals:
 	void removeClicked(const std::string &key);
 	void mappingChanged(const std::string &key, const std::string &source);
 	void addNdiClicked(const std::string &key);
+	void addBspClicked(const std::string &key);
 	void howToClicked();
 
 private:
+	void rebuildMenu();
+
 	std::string key_;
-	QLabel *name_, *tally_, *status_, *telemetry_, *ndi_, *distro_, *ndiState_;
-	QComboBox *source_;
-	QPushButton *pair_, *forget_, *remove_, *addNdi_, *howTo_;
-	QStringList lastSig_;
+	QLabel *dot_, *name_, *tally_, *status_, *batteryText_, *wifiText_, *hint_;
+	BatteryGauge *battery_;
+	SignalBars *wifi_;
+	QPushButton *addNdi_, *pair_;
+	QToolButton *more_;
+	QMenu *menu_;
+
+	// Dados da ultima atualizacao, usados para montar o menu sob demanda.
+	QString displayName_;
+	QStringList ndiNames_;
+	QString mapping_;
+	bool distroav_ = true;
+	bool canForget_ = false;
+	bool canAddBsp_ = true;
+	QString bspLine_;
+	QString bspTip_;
+	QString lastSig_;
 };
 
 class BdsmDock : public QWidget {
@@ -78,13 +137,16 @@ private slots:
 
 private:
 	void showMessage(const QString &text, bool error);
+	void updateDiscoveryLabel();
 	void onAddNdi(const std::string &key);
+	void onAddBsp(const std::string &key);
 
 	QPointer<DeviceManager> mgr_;
 	MdnsDiscovery *disc_;
 	QLineEdit *addEdit_;
-	QPushButton *addBtn_, *discoverBtn_;
-	QLabel *summary_, *onAir_, *message_, *empty_;
+	QWidget *addRow_;
+	QPushButton *addBtn_, *discoverBtn_, *ipToggle_;
+	QLabel *discoveryState_, *onAir_, *message_, *empty_;
 	QScrollArea *scroll_;
 	QWidget *listHost_;
 	QVBoxLayout *listLayout_;
@@ -92,6 +154,9 @@ private:
 	QTimer refreshTimer_;  // coalesce atualizacoes
 	QTimer periodic_;      // relista as fontes NDI do OBS (podem surgir depois)
 	QTimer messageTimer_;
+	bool discoverFailed_ = false;
+	int deviceCount_ = 0;
+	int connectedCount_ = 0;
 };
 
 } // namespace bdsm_qt

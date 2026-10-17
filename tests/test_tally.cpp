@@ -314,6 +314,38 @@ TEST(state_null_ndi_and_missing_fields)
 	CHECK_EQ(s.device_name, "BDSM Device");
 }
 
+TEST(state_wifi_telemetry_optional_and_clamped)
+{
+	LinkState s;
+	CHECK(LinkState::from_json("{\"batteryLevel\":50}", s)); // app antigo: sem Wi-Fi
+	CHECK(!s.wifi_level.has_value());
+	CHECK(!s.wifi_rssi_dbm.has_value());
+	CHECK(LinkState::from_json("{\"wifiLevel\":3,\"wifiRssiDbm\":-61}", s));
+	CHECK_EQ(*s.wifi_level, 3);
+	CHECK_EQ(*s.wifi_rssi_dbm, -61);
+	CHECK(LinkState::from_json("{\"wifiLevel\":9}", s));
+	CHECK_EQ(*s.wifi_level, 4);
+	CHECK(LinkState::from_json("{\"wifiRssiDbm\":-72}", s)); // so o RSSI: barras derivadas
+	CHECK_EQ(*s.wifi_level, 2);
+	CHECK(LinkState::from_json("{\"wifiLevel\":null,\"wifiRssiDbm\":\"x\"}", s));
+	CHECK(!s.wifi_level.has_value());
+	CHECK(!s.wifi_rssi_dbm.has_value());
+	CHECK(LinkState::from_json("{\"wifiLevel\":-2,\"wifiRssiDbm\":40}", s)); // invalidos
+	CHECK(!s.wifi_level.has_value());
+	CHECK(!s.wifi_rssi_dbm.has_value());
+}
+
+TEST(wifi_level_from_rssi_thresholds)
+{
+	CHECK_EQ(wifi_level_from_rssi(-40), 4);
+	CHECK_EQ(wifi_level_from_rssi(-55), 4);
+	CHECK_EQ(wifi_level_from_rssi(-56), 3);
+	CHECK_EQ(wifi_level_from_rssi(-65), 3);
+	CHECK_EQ(wifi_level_from_rssi(-75), 2);
+	CHECK_EQ(wifi_level_from_rssi(-85), 1);
+	CHECK_EQ(wifi_level_from_rssi(-86), 0);
+}
+
 TEST(state_not_object_or_invalid)
 {
 	LinkState s;

@@ -55,6 +55,18 @@ target_sources(
     src/plugin-main.cpp
     src/bdsm_dock.cpp
     src/bdsm_dock.hpp
+    src/bsp_browser.cpp
+    src/bsp_browser.hpp
+    src/bsp_decoder.cpp
+    src/bsp_decoder.hpp
+    src/bsp_manager.cpp
+    src/bsp_manager.hpp
+    src/bsp_media_worker.cpp
+    src/bsp_media_worker.hpp
+    src/bsp_source.cpp
+    src/bsp_source.hpp
+    src/bsp_stream_session.cpp
+    src/bsp_stream_session.hpp
     src/device_manager.cpp
     src/device_manager.hpp
     src/link_connection.cpp
@@ -62,6 +74,8 @@ target_sources(
     src/link_types.hpp
     src/mdns_discovery.cpp
     src/mdns_discovery.hpp
+    src/obs_bsp_integration.cpp
+    src/obs_bsp_integration.hpp
     src/obs_ndi_integration.cpp
     src/obs_ndi_integration.hpp
     src/obs_scene_graph.cpp
@@ -69,5 +83,34 @@ target_sources(
     src/tally_controller.cpp
     src/tally_controller.hpp
 )
+
+# FFmpeg do obs-deps (libavcodec/libavutil/libswscale, n8.1.2): decodificacao do BSP (H.264/HEVC/AAC/Opus).
+# Os .lib de importacao e os headers estao em <obs-deps>/include e <obs-deps>/lib (o prefixo ja esta em
+# CMAKE_PREFIX_PATH, pelo template). As DLLs (avcodec-62.dll, avutil-60.dll, swscale-9.dll) NAO sao empacotadas:
+# o OBS ja as traz em bin4bit e o loader as acha la (os_dlopen usa LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, que
+# inclui a pasta do obs64.exe). Sem FFmpeg o plugin compila, mas a fonte BSP nao decodifica (avisa no log).
+find_path(BDSM_FFMPEG_INCLUDE_DIR libavcodec/avcodec.h PATH_SUFFIXES include)
+find_library(BDSM_AVCODEC_LIB NAMES avcodec PATH_SUFFIXES lib)
+find_library(BDSM_AVUTIL_LIB NAMES avutil PATH_SUFFIXES lib)
+find_library(BDSM_SWSCALE_LIB NAMES swscale PATH_SUFFIXES lib)
+if(BDSM_FFMPEG_INCLUDE_DIR AND BDSM_AVCODEC_LIB AND BDSM_AVUTIL_LIB AND BDSM_SWSCALE_LIB)
+  message(STATUS "BSP: FFmpeg encontrado: ${BDSM_FFMPEG_INCLUDE_DIR} | ${BDSM_AVCODEC_LIB}")
+  target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${BDSM_FFMPEG_INCLUDE_DIR}")
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${BDSM_AVCODEC_LIB}" "${BDSM_AVUTIL_LIB}" "${BDSM_SWSCALE_LIB}")
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BDSM_HAVE_FFMPEG=1)
+  if(MSVC)
+    # Delay-load: se o OBS em uso trouxer outra versao do FFmpeg (outro numero major nas DLLs), o plugin e o
+    # dock AINDA carregam; so a fonte BSP avisa que nao ha decodificador (bsp_decoder.cpp: ffmpeg_available()).
+    # Nomes das DLLs do obs-deps 2026-07-15 (FFmpeg 8.1); manter em sincronia com bsp_decoder.cpp.
+    set(BDSM_FFMPEG_DELAYLOAD_DLLS avcodec-62.dll avutil-60.dll swscale-9.dll)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE delayimp)
+    foreach(_dll IN LISTS BDSM_FFMPEG_DELAYLOAD_DLLS)
+      target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "/DELAYLOAD:${_dll}")
+    endforeach()
+  endif()
+else()
+  message(WARNING "BSP: FFmpeg (libavcodec/libavutil/libswscale) NAO encontrado em CMAKE_PREFIX_PATH: a fonte BSP "
+                  "sera compilada sem decodificador. Procurado: avcodec.h, avcodec.lib, avutil.lib, swscale.lib")
+endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

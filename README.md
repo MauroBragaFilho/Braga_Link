@@ -14,7 +14,8 @@ Extensão de verdade para o **OBS Studio 32.x**: um plugin C++17/Qt6 que adicion
 - botões **Parear / Esquecer / Remover** por celular e **Procurar na rede (mDNS)**;
 - **integração com o DistroAV** (plugin NDI do OBS): indicador "DistroAV instalado?" e o botão
   **"Adicionar fonte NDI à cena atual"**, que cria (ou reutiliza, sem duplicar) a fonte NDI do celular e já vincula o tally;
-- indicador global **"x celulares NO AR"** no topo do dock.
+- indicador global **"x celulares NO AR"** no topo do dock;
+- **fonte `BDSM (BSP)`** (nova): recebe **vídeo H.264 + áudio AAC** do celular pelo protocolo próprio **BSP v2** (descoberta mDNS, controle TCP, mídia RTP/UDP cifrada com AES-128-GCM), decodifica com o FFmpeg que o próprio OBS já traz e entrega ao OBS como fonte assíncrona de vídeo e áudio. **Não precisa de DistroAV nem de NDI.** O dock cria a fonte com um botão e mostra o estado do BSP por celular (Desligado / Aguardando / Recebendo, RTT, perda, bitrate). Veja a seção "Fonte BSP" abaixo.
 
 O pareamento usa o protocolo de consentimento duplo do app (código de 4 dígitos nos dois lados,
 aprovação no celular). Detalhes do protocolo: [`../.docs/BDSM_PLUGIN_OBS.md`](../.docs/BDSM_PLUGIN_OBS.md) seções 5 e 6.
@@ -29,9 +30,10 @@ não tem MSVC/Qt e nada foi instalado. O que foi (e o que não foi) verificado:
 
 | Parte | Situação |
 | :-- | :-- |
-| **Lógica pura** (`core/`: JSON, LinkState, tally, WebSocket RFC 6455, SHA-1/base64, pareamento, mDNS, backoff, armazenamento/DPAPI) | **Compilada e testada localmente** com g++ (MSYS2/UCRT64, `-Wall -Wextra -Wpedantic`, sem avisos): **79 testes passaram** (61 + 18 novos: transição do tally e integração DistroAV), inclusive DPAPI real do Windows. |
+| **Lógica pura** (`core/`: JSON, LinkState, tally, WebSocket RFC 6455, SHA-1/base64, pareamento, mDNS, backoff, armazenamento/DPAPI) | **Compilada e testada localmente** com g++ (MSYS2/UCRT64, `-Wall -Wextra -Wpedantic`, sem avisos): **166 testes passaram** (79 anteriores + 87 do BSP: JSON de controle, HMAC/HKDF/AES-GCM com vetores oficiais, RTP, H.264/HEVC/AAC/Opus, reordenação, jitter buffer, sincronismo A/V, máquina de estados, retorno binário, fuzz e capturas reais do simulador), inclusive DPAPI e CNG (`bcrypt`) reais do Windows. Além disso, `tools/run-bsp-e2e.sh` roda o `core/` contra o simulador da fonte em loopback (controle TCP + RTP/UDP + AEAD + perda/reordenação/duplicatas): **4 cenários OK**. |
 | Chamadas à API do OBS (`obs_scene_graph.cpp`, `obs_ndi_integration.cpp` [criar/reutilizar fonte `ndi_source`, detectar o DistroAV, transição], registro do módulo e do dock, callbacks do frontend) | **Só verificadas por sintaxe** (`g++ -fsyntax-only -Wall -Wextra`, sem avisos) contra os headers oficiais do OBS **32.2.2** baixados do GitHub (`libobs` + `frontend/api`, com um `obsconfig.h` de mentira). Não foram linkadas nem executadas. |
 | Camada Qt (`link_connection`, `device_manager`, `bdsm_dock`, `mdns_discovery`, `tally_controller`, `plugin-main`) | **Nunca compilada** (não há Qt no PC). Revisão estática manual apenas. |
+| **Camada Qt/OBS/FFmpeg do BSP** (`src/bsp_*.cpp`, `obs_bsp_integration.cpp`, mudanças no dock/`plugin-main`/`device_manager`) | **Nunca compilada nem linkada nem executada.** Verificada por sintaxe com `g++ -fsyntax-only -Wall -Wextra -Wpedantic` contra os headers **reais** do OBS 32.2.2, do **FFmpeg n8.1.2** (obs-deps 2026-07-15) e do **Qt 6.11.1** (obs-deps-qt6): **sem erros e sem avisos** (`tools/syntax-check.sh`). Isso não substitui o MSVC: ver "Riscos do BSP". |
 | CMake/presets do template com OBS 32.2.2, workflow, **instalador Inno Setup (incluindo a página de pré-requisitos em Pascal Script)** | **Nunca executados** (nem o Inno Setup existe neste PC). |
 | Integração com o DistroAV real (`ndi_source`/`ndi_source_name`) | **Conferida no código-fonte do DistroAV 6.2.1** (leitura), **não testada** com o DistroAV instalado. |
 | Teste no OBS real, com celular real | **Pendente** (ver o checklist no final). |
@@ -52,7 +54,9 @@ Espere **erros de compilação/link no primeiro run do CI** (ver "Pontos de maio
 - Celular com o app BDSM com o **LinkServer ligado** (padrão), na mesma rede (porta 8080), e o **NDI ligado** no app.
 - **Não** use ao mesmo tempo o script Python `bdsm_link_obs.py` (ver "Migrar do script Python").
 
-O BDSM Link só faz **telemetria, tally e a criação da fonte**: o vídeo/áudio NDI é recebido pelo DistroAV.
+No caminho NDI, o BDSM Link só faz **telemetria, tally e a criação da fonte**: o vídeo/áudio NDI é recebido pelo DistroAV.
+
+**Fonte BSP (alternativa ao NDI):** não exige DistroAV nem NDI Runtime. Exige o app BDSM com o módulo BSP ligado, o celular **pareado no dock** (o BSP reaproveita o token), a mesma rede (mDNS e UDP liberados) e um OBS 32.x cujo `bin\64bit` tenha o FFmpeg 8.1 (`avcodec-62.dll`; é o caso do OBS 32.2.x).
 
 ## Versões escolhidas (consultadas em 04/10/2026) e por quê
 
@@ -86,6 +90,8 @@ execução manual. Jobs:
    (`installer/bdsm-link.iss`). Publica artefatos em todo push/PR: ZIP, `*-setup.exe` e PDBs.
 3. **release** (só em tag `v*`): cria a Release do GitHub com o ZIP e o instalador. A versão do
    plugin vem da tag (`v1.2.3` vira `1.2.3`).
+
+O passo **"Diagnostico - dependencias da DLL (dumpbin)"** (não falha o build) lista de quais DLLs o plugin depende; esperado: `obs.dll`, Qt6, `bcrypt.dll` e, em *delay load*, `avcodec-62.dll`, `avutil-60.dll`, `swscale-9.dll`. O CMake imprime `BSP: FFmpeg encontrado` (ou um `WARNING`) ao configurar.
 
 Observação: o preset de CI do template liga `CMAKE_COMPILE_WARNING_AS_ERROR`; aqui ele fica **desligado**
 (`windows-ci-x64` em `CMakePresets.json`) até o primeiro build limpo. Depois do primeiro verde, volte para `true`.
@@ -171,6 +177,76 @@ O token **nunca** é exibido nem escrito em log. No Windows ele é guardado com 
 `{"type":"TALLY_UPDATE","state":"PROGRAM|PREVIEW|OFF"}` (~45 caracteres); o servidor ignora mensagens com mais de
 **1.024 caracteres** ou de outro tipo, e fecha a conexão com quadros WebSocket acima de **8 KB**.
 
+## Fonte BSP: vídeo e áudio direto do celular, sem NDI (Fase 1, lado do receptor)
+
+O plugin registra a **fonte `BDSM (BSP)`** (id `bdsm_bsp_source`; flags `OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE`).
+Ela implementa o **receptor** do **BSP v2 (Braga Stream Protocol)**, cuja especificação normativa é `.docs/BSP_ESPECIFICACAO.md` do repositório do app:
+
+| Plano | Como o plugin faz |
+| :-- | :-- |
+| Descoberta | mDNS `_bsp._tcp` (`BspBrowser`: consulta com *unicast-response* + escuta do grupo 224.0.0.251:5353) ou `IP[:porta]` manual (porta padrão 7070). |
+| Controle | `QTcpSocket` (thread da UI, como o `link_connection`): HELLO com prova `HMAC-SHA256(Kt, nonceR \|\| "BSP-HELLO")`, `Kt = SHA-256(token)`; WELCOME; READY; HEARTBEAT 1/s (RTT); SR; META; STOP/START; FORMAT; BYE. Linhas JSON de até 8 KiB, todos os campos com limites. |
+| Mídia | `QUdpSocket` numa **thread própria** (`BspMediaWorker`, com `waitForReadyRead`, nunca bloqueia a UI): AES-128-GCM por pacote (AAD = cabeçalho RTP, janela anti-repetição de 1024), reordenação (janela de 64), desempacotadores RFC 6184 (NAL única, STAP-A, FU-A), RFC 7798 (HEVC), RFC 3640 (AAC-hbr) e RFC 7587 (Opus), jitter buffer adaptativo e relógio comum A/V pelo SR. |
+| Retorno | PLI quando um quadro não pôde ser reconstruído (no máximo 1 por 500 ms, e só se o próximo IDR agendado está a mais de 300 ms) e REPORT a cada 250 ms (perda, jitter, buffer, kbps), por UDP para a `feedbackPort` do WELCOME. |
+| Saída | `obs_source_output_video2` (I420/NV12/I444, faixa e matriz corretas) e `obs_source_output_audio` (float planar), com timestamps de `os_gettime_ns()` no instante decidido pelo jitter buffer (áudio em linha do tempo contínua). |
+
+### Como usar
+
+1. **Pareie** o celular no dock (o BSP usa o mesmo token; ele não trafega: só uma prova HMAC). Celular e PC na mesma rede.
+2. No cartão do celular, clique **"Adicionar fonte BSP à cena atual"**: cria a fonte `BSP - <aparelho>` (ou **reutiliza** a existente, sem duplicar; se já estiver na cena, o botão fica desabilitado e o cartão diz onde ela está). Também dá para criar manualmente: *Fontes > + > BDSM (BSP)*.
+3. Propriedades da fonte: **Celular** (lista dos celulares `_bsp._tcp` achados, pelo nome), **Endereço manual** (opcional; tem prioridade), **Latência** (*baixa latência* mín. 40 ms, *equilibrado* 80 ms [padrão], *estável* 150 ms), botão **Reconectar agora** e o texto **Estado** (Procurando, Conectando, Autenticando, Conectado, Recebendo 1920x1080 a 30 fps..., SEM SINAL, Reconectando em N s e o motivo).
+4. O cartão do dock mostra **BSP: Desligado** (não há fonte BSP do celular), **Aguardando** (fonte existe, sem vídeo) ou **Recebendo | RTT | perda | Mbps | resolução**. Se o celular ainda não tinha mapeamento de tally, a fonte BSP vira o mapeamento (o tally passa a valer para ela).
+5. O atraso de reprodução é `max(alvo adaptativo, latencyMs do WELCOME)`, com alvo `max(mínimo do preset, 2 x jitter + 5 ms)` limitado a [40, 250] ms (sobe na hora, desce no máximo 10 ms/s). **O `latencyMs` do WELCOME é um piso**: com a fonte anunciando 80 ms, o preset "baixa latência" não passa de 80 ms.
+6. **Sem quadros por mais de 2 s**: "SEM SINAL" (o vídeo é desativado: a fonte fica vazia, e o texto de Estado explica). Se a sessão continua viva mas sem mídia por 8 s (e o celular não mandou STOP), reconecta com recuo exponencial de **1 a 15 s**. `ERROR AUTH`/não pareado: tenta de novo só a cada 15 s.
+7. Ao fechar o OBS ou apagar a fonte, o plugin envia BYE, fecha os sockets e **junta a thread de mídia** antes de liberar a fonte (`detach()` sob mutex impede que a thread toque numa fonte já destruída; `OBS_FRONTEND_EVENT_EXIT` e `obs_module_unload` encerram todas as sessões).
+
+### Decodificação: libavcodec do OBS (decisão com evidências)
+
+**Decisão: libavcodec (FFmpeg) do `obs-deps`, ligado em tempo de compilação e usando as DLLs que o próprio OBS já traz em runtime. Media Foundation não é usado.** Evidências consultadas (04 a 07/10/2026):
+
+- `buildspec.json`: `prebuilt` = obs-deps **2026-07-15** (SHA-256 `6f90e959...`). O `windows-deps-2026-07-15-x64.zip` (66 679 471 bytes; lido por HTTP *Range*, sem baixar tudo) contém `include/libavcodec/avcodec.h`, `include/libavutil/ffversion.h` = **`n8.1.2`**, `include/libavcodec/version.h` = **libavcodec 62.28.102**, as bibliotecas de importação `lib/avcodec.lib`, `avutil.lib`, `swscale.lib`, `swresample.lib` e as DLLs `bin/avcodec-62.dll`, `avutil-60.dll`, `swscale-9.dll`, `swresample-6.dll`. O prefixo desse pacote já está no `CMAKE_PREFIX_PATH` pelo template, então `find_path`/`find_library` o acham.
+- `deps.ffmpeg/99-ffmpeg.ps1` do obs-deps (tag 2026-07-15): FFmpeg **8.1.2** com `--enable-gpl --enable-version3 --enable-libx264 --enable-libopus ... --enable-shared` e **sem** `--disable-decoders`/`--disable-everything`: todos os decodificadores nativos estão presentes.
+- OBS 32.2.2 instalado: `C:\Program Files\obs-studio\bin\64bit\avcodec-62.dll` com `FileVersion 62.28.102` / `ProductVersion n8.1.2` (idêntico ao do obs-deps) e as strings `h264`, `hevc`, `aac`, `aac_latm`, `opus`, "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10", "HEVC (High Efficiency Video Coding)", "AAC (Advanced Audio Coding)", "Opus (Opus Interactive Audio Codec)". Ou seja: **H.264, HEVC, AAC e Opus decodificam**.
+- Resolução em runtime: `libobs/util/platform-windows.c` (tag 32.2.2), `os_dlopen`, carrega plugins com `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)`; `DEFAULT_DIRS` inclui a pasta do aplicativo (`bin\64bit`, onde ficam as DLLs do FFmpeg). Logo o plugin **pode usar as DLLs do OBS** e **nenhuma DLL do FFmpeg é empacotada** (nem no ZIP, nem no instalador): não há questão de licença/origem a confirmar além de a licença do plugin (GPL-2.0-or-later, como o OBS) ser compatível com o FFmpeg GPL do obs-deps.
+- Para o plugin não deixar de carregar se um OBS futuro trouxer outro FFmpeg (outro número major nas DLLs), o link usa **delay-load** (`/DELAYLOAD:avcodec-62.dll` etc.) e `ffmpeg_available()` testa as DLLs em runtime: sem elas o dock e o tally seguem funcionando e a fonte BSP avisa "sem decodificador".
+- Decodificação de baixa latência: `AV_CODEC_FLAG_LOW_DELAY`, `AV_CODEC_FLAG2_FAST`, `thread_count = 2` com `FF_THREAD_SLICE` (o paralelismo por quadro adicionaria quadros de atraso), pacote com `AV_INPUT_BUFFER_PADDING_SIZE`. Saída I420/NV12/I444 vai direto às planas do `obs_source_frame2`; outros formatos passam pelo `swscale` para I420. AAC usa o `AudioSpecificConfig` do WELCOME como `extradata`; o Opus ganha um `OpusHead` sintetizado.
+- Plano B (não implementado): decodificadores MFT do Windows (H.264 e AAC vêm com o Windows; **HEVC depende da extensão "HEVC Video Extensions" da Microsoft**). Só valeria a pena se o FFmpeg do OBS saísse do caminho.
+
+### Segurança
+
+- O token e o `Kt` nunca são logados nem enviados; só `Kt` fica em memória durante a sessão (a cópia do token usada na sessão é zerada logo após o hash). O log não contém IP do receptor.
+- Mídia cifrada por padrão (AES-128-GCM, chave por sessão `HKDF-SHA256(Kt, nonceR||nonceS, "BSP v2 key"||sessionId)`). O plugin sempre pede `aead=true` (o app recusa `aead=false` salvo o modo de depuração dele). **Se a fonte mesmo assim devolver `aead=false`, o plugin aceita, mas registra um aviso e mostra "SEM criptografia"**; sem AEAD o único filtro é o IP do remetente. Pacote com tag inválida ou repetido é descartado e contado.
+- Todas as entradas externas (JSON, RTP, retorno) passam por parsers com limites e por testes de fuzz determinísticos (`tests/test_bsp_fuzz.cpp`).
+
+### Testar sem celular: simulador da fonte
+
+`scripts-python/bsp_source_sim.py` (stdlib; precisa do `ffmpeg` só para gerar a mídia de teste) implementa a **fonte** do BSP v2: servidor de controle, WELCOME, RTP H.264 (STAP-A, FU-A) e AAC-hbr, **AES-128-GCM em Python puro** (validado com vetores NIST/RFC e cruzado com o `crypto` do Node), PLI, SR, heartbeat, mDNS opcional (`--mdns`) e injeção de perda/reordenação/duplicatas/jitter. Exemplo:
+
+```
+py -3 scripts-python/bsp_source_sim.py --token meu-token --mdns --name Scorpio
+```
+
+Para usá-lo com o plugin real, pareie no dock um "celular" cujo token seja o mesmo (ou use `--no-auth`) e crie a fonte BSP com o endereço manual `127.0.0.1` (ou deixe o mDNS achá-lo). Teste automatizado do `core/` ponta a ponta (sem OBS): `bash tools/run-bsp-e2e.sh` (compila `tools/bsp_core_client.cpp`, sobe o simulador em 4 cenários e confere quadros, áudio, autenticação e SR). As capturas do simulador em `tests/data/bsp_capture_*.{bin,json}` alimentam os testes unitários (hash de cada quadro/AU).
+
+### Limites da Fase 1 e decisões onde a especificação é ambígua
+
+Não implementados (Fase 2 da spec): NACK, FEC, bitrate adaptativo (o receptor já envia o REPORT, mas anuncia `nack=false`/`fec=false`), tally pelo BSP (continua pelo Link), vários receptores por fonte. Com perda de pacotes o vídeo **congela** no último quadro até o próximo IDR (o PLI o antecipa); sem retransmissão, uma perda dentro de um IDR derruba o IDR. HEVC e Opus têm desempacotador e decodificador, mas só foram testados em unidades (o simulador gera H.264/AAC).
+
+| Ponto | O que o receptor faz (o app do celular precisa seguir igual) |
+| :-- | :-- |
+| Prova do HELLO | `proof = base64(HMAC-SHA256(Kt, nonceR \|\| "BSP-HELLO"))`. A spec traz `'HELLO'` no exemplo JSON e `"BSP-HELLO"` no texto; vale o texto. `Kt` = **32 bytes brutos** de `SHA-256(token UTF-8)`. O app usa o hash dos bytes UTF-8 do texto do token (spec 0.1, item 1): mesmo cálculo. |
+| `salt32` / chave | `HKDF-SHA256(ikm=Kt, salt=nonceR(16)\|\|nonceS(16), info="BSP v2 key"\|\|sessionId[u32 big-endian], L=20)`: `K = OKM[0..16)`, `salt32 = OKM[16..20)`. Nonce GCM = `salt32 \|\| ssrc(u32 BE) \|\| (rollover*65536+seq)(u32 BE)`; rollover começa em 0 no 1º pacote enviado. |
+| Formato do SR | O app envia pelo **controle** `{"type":"SR","ntpSec","ntpFrac","video":{ssrc,rtp,packets,octets},"audio":{...}}` a cada 1 s (spec 0.1, item 5): é o formato lido. O formato simples `{"ntpMs","vrtp","artp"}` (usado antes pelo simulador) também é aceito. RTCP SR em claro na mídia só vale **sem AEAD**. Sem SR, A/V alinham só pela chegada. |
+| Prova da fonte | O WELCOME traz `auth.proof = HMAC-SHA256(Kt, nonceR \|\| nonceS \|\| "BSP-WELCOME")` (spec 0.1, item 3): o plugin **confere** (autenticação mútua) e recusa a sessão se não bater; se faltar, só registra um aviso. |
+| Retorno binário | Cabeçalho `'B','F', version=2, type(u8), len(u16 little-endian) = tamanho do corpo`; REPORT = 16 bytes na ordem da spec. |
+| Heartbeat | O receptor envia HEARTBEAT 1/s e **responde HEARTBEAT_ACK a qualquer HEARTBEAT da fonte**. Queda após 5 s sem ACK. |
+| `latencyMs` | Piso do atraso de reprodução (spec 8: "o maior"). |
+| Marcador do áudio | O receptor ignora o bit M do áudio (a RFC 3551 e a 3640 divergem; o simulador marca todos). |
+| Datagrama máximo | Spec: 1252 bytes, mas 12 + 1200 + 16 = 1228. O receptor aceita datagramas de até 1252+. |
+| Conjuntos de parâmetros | SPS/PPS faltando num IDR são repostos do WELCOME; perda de **qualquer outro** pacote dentro do quadro descarta o quadro (inclusive uma SEI). |
+| Erros | Linha > 8 KiB ou JSON inválido: o receptor fecha e reconecta (a spec não nomeia o código de erro para isso). |
+| FORMAT | Reinicia depacketizador e decodificadores (mantém a chave de sessão) e espera um IDR. |
+
 ## Migrar do script Python (`obs-plugin/`)
 
 - **NÃO use o script Python e o plugin nativo ao mesmo tempo:** os dois calculam e **enviam `TALLY_UPDATE`**
@@ -201,6 +277,14 @@ O token **nunca** é exibido nem escrito em log. No Windows ele é guardado com 
 | Tally "preso" em PRÉVIA durante um fade | É o esperado: o destino só vira NO AR quando a transição termina (ver "Usar o dock", item 5). |
 | "Procurar na rede" não acha nada | O app registra `_bdsm._tcp` por NSD; redes que bloqueiam multicast/mDNS (guest Wi-Fi, alguns roteadores) não funcionam. Digite o IP. |
 | Tally piscando | Provavelmente o script Python **também** está carregado. Remova-o. |
+| BSP: "Celular não pareado" | Pareie o celular no **dock** (o BSP usa o token do pareamento). A fonte procura o token pelo IP do celular e, se o IP mudou, pelo nome do aparelho. |
+| BSP: "Token recusado" | O operador revogou o acesso ou o celular foi pareado de novo: pareie outra vez no dock; a fonte tenta a cada 15 s. |
+| BSP: lista de celulares vazia / "Procurando o celular" | O app precisa estar com o BSP ligado (a fonte só se anuncia enquanto habilitado) e a rede deixar passar mDNS (UDP 5353). Use o **Endereço manual** (`IP` ou `IP:7070`). O Windows pergunta pela primeira vez se o OBS pode usar a rede: permita em **rede privada**. |
+| BSP: conecta, mas "Sem vídeo (firewall do Windows bloqueando o UDP?)" | O controle (TCP) funciona e a mídia (UDP para uma porta efêmera do `obs64.exe`) não chega: libere o OBS no Firewall do Windows (rede privada) e confira se o celular e o PC estão na mesma sub-rede (isolamento de clientes no Wi-Fi bloqueia). |
+| BSP: "SEM SINAL" | Nenhum quadro há mais de 2 s. Se o celular pausou (STOP), a fonte espera; senão reconecta sozinha (1 a 15 s). Veja o motivo no texto de estado e no log (`[bdsm-link]`). |
+| BSP: imagem congela por instantes | Perda de pacotes sem retransmissão (Fase 2): o quadro perdido faz o receptor esperar o próximo IDR (o PLI o pede; até 2 s). Wi-Fi 5 GHz, menos bitrate ou mais latência ajudam. |
+| BSP: "SEM criptografia" | A fonte negociou `aead=false`; ligue a criptografia no app. |
+| BSP: "Codec não suportado (sem decodificador FFmpeg?)" | O plugin não achou `avcodec-62.dll`/`avutil-60.dll`/`swscale-9.dll` (um OBS com outra versão do FFmpeg). O dock e o tally seguem normais. Veja o log: `decodificador FFmpeg: ...`. |
 
 ## Desenvolvimento
 
@@ -211,13 +295,18 @@ O token **nunca** é exibido nem escrito em log. No Windows ele é guardado com 
   core/        lógica pura, só std (sem OBS, sem Qt): json, link_state, tally, ndi_link (decisão de
                criar/reutilizar a fonte DistroAV), ws_codec, pairing_proto, mdns, secret_store (DPAPI),
                util (backoff, endpoint)
-  tests/       79 testes (mini-framework próprio, sem dependências): casos do Python (tally, LinkState,
+  tests/       166 testes (mini-framework próprio, sem dependências): casos do Python (tally, LinkState,
                backoff, WebSocket, mDNS, storage) + transição do tally + integração DistroAV (ndi_link)
+               + BSP (crypto, proto, rtp, depack, jitter, pipeline com capturas reais, session, fuzz)
   src/         camada Qt/OBS: plugin-main, bdsm_dock, device_manager, link_connection,
                mdns_discovery, obs_scene_graph, obs_ndi_integration, tally_controller
   data/locale/ en-US.ini, pt-BR.ini
   installer/   bdsm-link.iss (Inno Setup)
-  tools/       run-core-tests.sh
+  tools/       run-core-tests.sh, run-bsp-e2e.sh + bsp_core_client.cpp (E2E do core contra o simulador),
+               syntax-check.sh + fetch-syntax-headers.py (g++ -fsyntax-only contra OBS/FFmpeg/Qt reais)
+  (BSP)        core/bsp_*.{hpp,cpp}: crypto (CNG + referência portátil), proto, rtp, depack, jitter, pipeline,
+               session, feedback, link | src/bsp_*.{hpp,cpp} (decoder, media_worker, stream_session, manager,
+               browser, source) e obs_bsp_integration.* | scripts-python/bsp_source_sim.py | tests/data/
 ```
 
 Arquitetura: tudo roda na **thread da UI do Qt** (I/O assíncrono: `QTcpSocket`, `QNetworkAccessManager`,
@@ -296,6 +385,20 @@ Conferidos contra os headers do OBS 32.2.2 (assinaturas): `obs_frontend_add_dock
     (`obs_transition_is_active` + lado A = origem). No Modo Estúdio com "duplicar cenas" a origem é uma cópia privada, não
     resolvível por nome: nesse caso vale a regra normal (sem PREVIEW antecipado). Só o OBS real confirma.
 
+### Riscos do BSP (o que só o 1º run do CI e o OBS real revelam)
+
+O BSP foi escrito **sem nenhuma compilação MSVC e sem rodar no OBS**. Conferido: `core/` compilado e testado (166 testes, `-Wall -Wextra -Wpedantic` sem avisos), cliente de integração ao vivo contra o simulador e `-fsyntax-only` da camada Qt/OBS/FFmpeg com os headers reais. Pode falhar:
+
+1. **Link/FFmpeg no CI**: `find_library(avcodec avutil swscale)` e `find_path(libavcodec/avcodec.h)` dependem do prefixo do obs-deps estar em `CMAKE_PREFIX_PATH`; se não acharem, o CMake só avisa e a fonte compila **sem decodificador**. `/DELAYLOAD` + `delayimp.lib`: erro de link possível (`LNK4199` é inofensivo). Os nomes das DLLs (`avcodec-62` etc.) estão fixos no CMake e em `bsp_decoder.cpp`.
+2. **ABI do FFmpeg**: o plugin liga contra o FFmpeg 8.1 do obs-deps; um OBS futuro com outro FFmpeg desativa só a fonte BSP (delay-load), mas não foi testado.
+3. **Avisos do MSVC** (`/W3`) em código novo (conversões `size_t`/`int`, `int64_t`): não são erros enquanto `CMAKE_COMPILE_WARNING_AS_ERROR=false`.
+4. **`bsp_crypto_win.cpp`** (CNG): testado com o g++/MinGW (bate com a implementação de referência e com os vetores NIST/RFC); com o MSVC o risco é de cabeçalhos (`bcrypt.h`/`NTSTATUS`).
+5. **Threads**: a thread de mídia usa `QUdpSocket::waitForReadyRead` fora de qualquer loop de eventos (suportado pelo Qt) e chama `obs_source_output_video2/audio` direto da thread de mídia (permitido pelo libobs para fontes assíncronas). Se aparecer travamento ao fechar a fonte/OBS, olhe `BspSink::detach()`, `BspManager::shutdown()` e a ordem de `destroy()`.
+6. **Sincronismo e latência reais** dependem do OBS: os timestamps de vídeo são o relógio do OBS no instante da saída e o áudio usa linha do tempo contínua; **não medimos A/V nem a latência vidro a vidro**. Se a imagem ficar atrasada em relação ao som, ajuste *Sync Offset* nas propriedades avançadas de áudio; se sobrar buffering do OBS, considere `obs_source_set_async_unbuffered(source, true)` (não ativado).
+7. **mDNS**: a escuta de 224.0.0.251:5353 compartilha a porta com o serviço mDNS do Windows (`ShareAddress`); em redes que bloqueiam multicast só o endereço manual funciona. O app do celular precisa responder à consulta com o bit *unicast-response* (como o `_bdsm._tcp` do NSD) ou anunciar em multicast.
+8. **Firewall**: a 1ª conexão faz o Windows perguntar se o `obs64.exe` pode receber UDP (o instalador **não** mexe no firewall).
+9. **O app do celular**: o código do app foi **lido** (não executado): prova do HELLO, prova da fonte, HKDF/`salt32` e retorno binário batem com o do plugin (o teste `bsp_crypto_cross_vector_with_the_android_app` usa o vetor cruzado do `BspCryptoTest.kt`), e o SR do app é lido. A interoperabilidade real (rede, AEAD no aparelho, mDNS do NSD) só se confirma com o celular.
+
 ## Checklist de testes manuais no OBS real
 
 - [ ] Instalador (administrador, padrão) cria `C:\ProgramData\obs-studio\plugins\bdsm-link\bin\64bit\bdsm-link.dll` e `data\locale\*.ini`.
@@ -325,6 +428,20 @@ Conferidos contra os headers do OBS 32.2.2 (assinaturas): `obs_frontend_add_dock
 - [ ] O token **não** aparece no log do OBS nem na UI.
 - [ ] Fechar o OBS sem travar; reabrir.
 - [ ] Com o script Python **removido**, confirmar que só o plugin envia tally.
+
+### Checklist BSP (OBS 32 + celular com o BSP ligado)
+
+- [ ] O log mostra `fonte BSP registrada (id bdsm_bsp_source); decodificador FFmpeg: sim` e *Fontes > + > BDSM (BSP)* existe.
+- [ ] Celular **pareado** no dock; **Adicionar fonte BSP à cena atual** cria `BSP - <aparelho>`; clicar de novo **não duplica**; em outra cena **reutiliza**; o cartão mostra Desligado -> Aguardando -> Recebendo.
+- [ ] Propriedades da fonte: o celular aparece na lista (mDNS); o endereço manual funciona; trocar o preset muda o atraso; **Reconectar agora** reconecta.
+- [ ] Vídeo H.264 aparece, cores corretas (BT.709/601, faixa), sem tela verde/rosa; áudio AAC toca e **sincroniza** com o vídeo (medir com palma/flash).
+- [ ] Estado "Recebendo ... RTT ... perda ... Mbps" coerente com o app; criptografia ligada (não aparece "SEM criptografia").
+- [ ] Desligar o Wi-Fi do celular: "SEM SINAL" em ~2 s e reconexão com recuo 1 a 15 s; ao voltar, volta a receber sozinho. Fechar o app do celular: reconecta ao reabrir.
+- [ ] Girar o aparelho: a fonte **não** reinicia a sessão (quadro fixo com barras); mudança de resolução (`FORMAT`) reinicia só o decodificador.
+- [ ] Revogar o acesso no celular: "Token recusado", sem travar o OBS.
+- [ ] Fechar o OBS e remover a fonte com a sessão ativa: **sem travar**, sem processo `obs64.exe` preso.
+- [ ] Duas fontes BSP (dois celulares) ao mesmo tempo; um terceiro receptor recebe `BUSY`.
+- [ ] 2 horas contínuas; uso de CPU do `obs64.exe`; latência vidro a vidro (cronômetro) em 5 GHz.
 
 ## Licença
 

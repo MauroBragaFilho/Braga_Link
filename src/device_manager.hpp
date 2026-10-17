@@ -39,6 +39,14 @@ struct Device {
 	std::optional<std::string> ndiStreamName() const { return state ? state->ndi_stream_name : std::nullopt; }
 };
 
+// Credenciais do pareamento do Link reaproveitadas pelo BSP (secao 4.1: HELLO com prova HMAC do token).
+// O token NUNCA e logado nem exibido; quem usar deve apagar a copia assim que derivar o Kt.
+struct BspCredentials {
+	std::string token;
+	std::string client_id;   // "obs-<uuid>": o mesmo do pareamento (a fonte localiza o cliente por ele)
+	std::string client_name; // "OBS Studio (PC)"
+};
+
 class DeviceManager : public QObject {
 	Q_OBJECT
 public:
@@ -70,6 +78,11 @@ public:
 	void applyTally(const std::map<std::string, std::string> &computed);
 
 	bool autoRepair() const { return autoRepair_; }
+
+	// Token do celular pareado para o BSP: casa pelo IP (preferindo a porta do Link `link_port`, se
+	// conhecida) e, se nao achar, pelo nome do aparelho. nullopt = nao pareado. Thread da UI.
+	std::optional<BspCredentials> bspCredentials(const std::string &host, int linkPort,
+						     const std::string &deviceName) const;
 
 signals:
 	void changed();                                  // algo mudou na lista/estado (coalescido pela UI)

@@ -19,6 +19,10 @@ struct LinkState {
 	bool is_recording = false;
 	std::optional<std::string> ndi_stream_name; // sem valor = NDI desligado
 	std::string tally = "OFF";                  // OFF | PREVIEW | PROGRAM
+	// Intensidade do sinal Wi-Fi do CELULAR (nao e velocidade nem latencia). Ausente = o app nao enviou
+	// (versao antiga) ou o celular nao esta no Wi-Fi: a UI mostra "--", nunca um valor inventado.
+	std::optional<int> wifi_level;    // 0..4 barras
+	std::optional<int> wifi_rssi_dbm; // -127..0 dBm
 
 	// "BDSM (<ndiStreamName>)" ou nullopt com o NDI desligado.
 	std::optional<std::string> ndi_source_name() const;
@@ -30,6 +34,9 @@ struct LinkState {
 	// Falha (false) se o texto nao for JSON ou nao for um objeto.
 	static bool from_json(const std::string &text, LinkState &out, std::string *error = nullptr);
 };
+
+// Barras (0..4) a partir do RSSI em dBm, mesma regra usada pelo app: >=-55:4, >=-65:3, >=-75:2, >=-85:1, senao 0.
+int wifi_level_from_rssi(int dbm);
 
 // Mensagem do cliente para o celular: {"type":"TALLY_UPDATE","state":"PROGRAM"}.
 // `state` invalido vira "OFF". O servidor ignora mensagens > 1024 caracteres ou de outro tipo.

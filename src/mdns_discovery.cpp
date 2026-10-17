@@ -30,10 +30,12 @@ void MdnsDiscovery::start(int timeoutMs)
 	if (running_)
 		return;
 	running_ = true;
+	failed_ = false;
 	sent_ = 0;
 	found_.clear();
 	sock_ = new QUdpSocket(this);
 	if (!sock_->bind(QHostAddress::AnyIPv4, 0)) {
+		failed_ = true;
 		finish(); // sem socket: devolve lista vazia
 		return;
 	}

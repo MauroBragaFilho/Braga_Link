@@ -87,8 +87,37 @@ bool LinkState::from_json(const std::string &text, LinkState &out, std::string *
 		s.ndi_stream_name = ndi->str;
 	std::string t = upper_ascii(as_str(j.find("tally"), "OFF"));
 	s.tally = (t == "PREVIEW" || t == "PROGRAM" || t == "OFF") ? t : "OFF";
+	// Telemetria opcional de Wi-Fi: ausente/invalida => sem valor (compativel com apps antigos).
+	const Json *wl = j.find("wifiLevel");
+	if (wl && wl->is_number()) {
+		int v = as_int(wl, -1);
+		if (v >= 0)
+			s.wifi_level = v > 4 ? 4 : v;
+	}
+	const Json *wr = j.find("wifiRssiDbm");
+	if (wr && wr->is_number()) {
+		int v = as_int(wr, 1);
+		if (v <= 0 && v >= -127) {
+			s.wifi_rssi_dbm = v;
+			if (!s.wifi_level)
+				s.wifi_level = wifi_level_from_rssi(v);
+		}
+	}
 	out = std::move(s);
 	return true;
+}
+
+int wifi_level_from_rssi(int dbm)
+{
+	if (dbm >= -55)
+		return 4;
+	if (dbm >= -65)
+		return 3;
+	if (dbm >= -75)
+		return 2;
+	if (dbm >= -85)
+		return 1;
+	return 0;
 }
 
 std::string tally_update_message(const std::string &state)

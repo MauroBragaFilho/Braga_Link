@@ -74,6 +74,27 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration ${{ env.BUILD_CONFIG }}
 
+      # Diagnostico do BSP (NAO falha o build): mostra de quais DLLs o plugin depende. Esperado:
+      #  - dependencias normais: obs.dll, obs-frontend-api.dll, Qt6*.dll, bcrypt.dll, crypt32.dll...
+      #  - atraso de carga (delay load): avcodec-62.dll, avutil-60.dll, swscale-9.dll  (FFmpeg do obs-deps; o OBS
+      #    ja traz essas DLLs em bin\64bit, entao NADA do FFmpeg e empacotado no ZIP/instalador).
+      # Se as 3 DLLs nao aparecerem, o CMake nao achou o FFmpeg (veja "BSP: FFmpeg" no log do passo anterior).
+      - name: Diagnostico - dependencias da DLL (dumpbin)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          $dll = Get-ChildItem build_x64 -Recurse -Filter bdsm-link.dll | Select-Object -First 1
+          if (-not $dumpbin -or -not $dll) { Write-Warning "dumpbin ou bdsm-link.dll nao encontrados"; exit 0 }
+          $out = & $dumpbin.FullName /dependents $dll.FullName | Out-String
+          Write-Host $out
+          foreach ($d in 'avcodec-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'bcrypt.dll') {
+            if ($out -notmatch [regex]::Escape($d)) { Write-Warning "A DLL nao depende de $d (FFmpeg/CNG nao foi ligado?)" }
+          }
+
       - name: Testes (CTest)
         working-directory: ${{ env.PLUGIN_DIR }}
         run: ctest --test-dir build_x64 -C ${{ env.BUILD_CONFIG }} --output-on-failure
@@ -188,4 +209,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "BDSM Link para OBS Studio ${ver}" \
-            --notes "Plugin nativo (dock + tally) para OBS Studio 32.x, Windows x64. Instale com o arquivo *-setup.exe (padrao: %PROGRAMDATA%\\obs-studio\\plugins\\bdsm-link, exige administrador) ou extraia a pasta bdsm-link do ZIP na pasta de plugins do OBS em ProgramData. Requer o DistroAV (plugin NDI do OBS) e o NDI Runtime para receber o video do celular; NAO estao incluidos. NAO use junto com o script Python bdsm_link_obs.py. Veja o README.md."
+            --notes "Plugin nativo (dock + tally) para OBS Studio 32.x, Windows x64. Instale com o arquivo *-setup.exe (padrao: %PROGRAMDATA%\\obs-studio\\plugins\\bdsm-link, exige administrador) ou extraia a pasta bdsm-link do ZIP na pasta de plugins do OBS em ProgramData. Para receber o video do celular ha DOIS caminhos: (1) NDI, que requer o DistroAV (plugin NDI do OBS) e o NDI Runtime (NAO incluidos); (2) a fonte BDSM (BSP), protocolo proprio, que decodifica com o FFmpeg que o proprio OBS ja traz (nada a instalar). NAO use junto com o script Python bdsm_link_obs.py. Veja o README.md."

@@ -3,6 +3,8 @@
 #include <QNetworkProxy>
 #include <algorithm>
 
+#include "bsp_link.hpp" // normalize_device_name
+
 namespace bdsm_qt {
 
 QString Device::displayName() const
@@ -185,6 +187,42 @@ void DeviceManager::setMapping(const std::string &key, const std::string &source
 	store_->set_mapping(key, sourceName);
 	emit changed();
 	emit tallyInputsChanged();
+}
+
+std::optional<BspCredentials> DeviceManager::bspCredentials(const std::string &host, int linkPort,
+							    const std::string &deviceName) const
+{
+	const Device *best = nullptr;
+	for (const auto &k : order_) {
+		const Device *d = device(k);
+		if (!d || d->ep.host != host || !store_->has_token(k))
+			continue;
+		if (!best || (linkPort > 0 && d->ep.port == linkPort))
+			best = d;
+	}
+	if (!best) { // o IP pode ter mudado (DHCP): tenta pelo nome do aparelho
+		const std::string want = bdsm::bsp::normalize_device_name(deviceName);
+		if (!want.empty()) {
+			for (const auto &k : order_) {
+				const Device *d = device(k);
+				if (d && store_->has_token(k) &&
+				    bdsm::bsp::normalize_device_name(d->displayName().toStdString()) == want) {
+					best = d;
+					break;
+				}
+			}
+		}
+	}
+	if (!best)
+		return std::nullopt;
+	auto token = store_->get_token(best->key);
+	if (!token)
+		return std::nullopt;
+	BspCredentials c;
+	c.token = *token;
+	c.client_id = store_->client_id();
+	c.client_name = clientName_.toStdString();
+	return c;
 }
 
 std::vector<bdsm::TallyTarget> DeviceManager::tallyTargets() const

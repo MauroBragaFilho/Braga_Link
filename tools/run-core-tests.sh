@@ -9,7 +9,7 @@ export PATH="$(dirname "$(command -v "$CXX")"):$PATH"
 OUT="$ROOT/build_core_tests"
 mkdir -p "$OUT"
 EXTRA=""
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXTRA="-lcrypt32" ;; esac
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXTRA="-lcrypt32 -lbcrypt" ;; esac
 "$CXX" -std=c++17 -Wall -Wextra -Wpedantic -O1 -I"$ROOT/core" -I"$ROOT/tests" \
   "$ROOT"/core/*.cpp "$ROOT"/tests/*.cpp -o "$OUT/tests.exe" $EXTRA
 "$OUT/tests.exe"
