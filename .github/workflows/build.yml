@@ -164,12 +164,15 @@ jobs:
           $u = Start-Process $unins.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "Desinstalador retornou $($u.ExitCode)" }
 
+      # Artefatos contam na cota de armazenamento do Actions da conta (500 MB no plano gratuito, media do mes).
+      # ZIP e instalador so existem para chegar ao job de release (que os apaga ao publicar); o PDB fica 14 dias.
       - name: Artefato - ZIP
         uses: actions/upload-artifact@v4
         with:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-zip
           path: ${{ env.PLUGIN_DIR }}/release/${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.version }}-windows-x64.zip
           if-no-files-found: error
+          retention-days: 3
 
       - name: Artefato - Instalador
         uses: actions/upload-artifact@v4
@@ -177,6 +180,7 @@ jobs:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-setup
           path: ${{ env.PLUGIN_DIR }}/release/bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
+          retention-days: 3
 
       - name: Artefato - Simbolos de depuracao (PDB)
         uses: actions/upload-artifact@v4
@@ -184,6 +188,7 @@ jobs:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-pdb
           path: ${{ env.PLUGIN_DIR }}/release/${{ env.BUILD_CONFIG }}/${{ steps.ver.outputs.name }}/bin/64bit/*.pdb
           if-no-files-found: warn
+          retention-days: 14
 
   release:
     name: Publicar Release (tag v*)
@@ -192,6 +197,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: write   # apagar os artefatos do run depois de publicar (cota de armazenamento da conta)
     steps:
       - name: Baixar artefatos
         uses: actions/download-artifact@v4
@@ -210,3 +216,18 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "BDSM Link para OBS Studio ${ver}" \
             --notes "Plugin nativo (dock + tally) para OBS Studio 32.x, Windows x64. Instale com o arquivo *-setup.exe (padrao: %PROGRAMDATA%\\obs-studio\\plugins\\bdsm-link, exige administrador) ou extraia a pasta bdsm-link do ZIP na pasta de plugins do OBS em ProgramData. Para receber o video do celular ha DOIS caminhos: (1) NDI, que requer o DistroAV (plugin NDI do OBS) e o NDI Runtime (NAO incluidos); (2) a fonte BDSM (BSP), protocolo proprio, que decodifica com o FFmpeg que o proprio OBS ja traz (nada a instalar). NAO use junto com o script Python bdsm_link_obs.py. Veja o README.md."
+
+      # Publicados na Release, ZIP e instalador nao precisam mais ficar como artefatos (cota da conta). O PDB fica.
+      - name: Apagar ZIP e instalador dos artefatos do run
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API" \
+            | jq -r '.artifacts[] | select(.name | endswith("-pdb") | not) | "\(.id) \(.name)"' \
+            | while read -r ID NAME; do
+                echo "Apagando artefato $NAME ($ID)"
+                curl -sS -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ID}" || echo "::warning::Nao foi possivel apagar $NAME"
+              done
