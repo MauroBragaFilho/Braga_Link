@@ -38,6 +38,11 @@ jobs:
     # windows-latest agora aponta para o Windows Server 2025 com Visual Studio 2026 (sem o VS 2022 que o
     # preset do OBS 32.2.2 usa: "Visual Studio 17 2022"). Fixamos o windows-2022 (VS 2022).
     runs-on: windows-2022
+    # A Release (tag v*) e criada por este mesmo job, com os arquivos ja no disco: sem artefatos do Actions
+    # (a cota de armazenamento da conta, 500 MB, e medida como media do mes). Por isso depende dos testes.
+    needs: core-tests
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -165,8 +170,10 @@ jobs:
           if ($u.ExitCode -ne 0) { throw "Desinstalador retornou $($u.ExitCode)" }
 
       # Artefatos contam na cota de armazenamento do Actions da conta (500 MB no plano gratuito, media do mes).
-      # ZIP e instalador so existem para chegar ao job de release (que os apaga ao publicar); o PDB fica 14 dias.
-      - name: Artefato - ZIP
+      # Em TAG nada vira artefato: ZIP, instalador e PDB vao direto para a Release (passo abaixo).
+      # Em push/PR comum ficam poucos dias, so para dar para baixar e testar o build.
+      - name: Artefato - ZIP (so fora de tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-zip
@@ -174,7 +181,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Artefato - Instalador
+      - name: Artefato - Instalador (so fora de tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-setup
@@ -182,7 +190,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Artefato - Simbolos de depuracao (PDB)
+      - name: Artefato - Simbolos de depuracao (PDB) (so fora de tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
           name: bdsm-link-${{ steps.ver.outputs.version }}-windows-x64-pdb
@@ -190,44 +199,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  release:
-    name: Publicar Release (tag v*)
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [core-tests, windows-x64]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      actions: write   # apagar os artefatos do run depois de publicar (cota de armazenamento da conta)
-    steps:
-      - name: Baixar artefatos
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: bdsm-link-*-windows-x64-{zip,setup}
-          merge-multiple: true
-
-      - name: Criar a Release
+      # Tag v*: a Release e criada aqui mesmo, com os arquivos que acabaram de ser gerados (sem artefatos).
+      - name: Criar a Release (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PLUGIN_NAME: ${{ steps.ver.outputs.name }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          ls -la dist
-          ver="${GITHUB_REF_NAME#v}"
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          cd "${PLUGIN_DIR}"
+          files=("release/${PLUGIN_NAME}-${VERSION}-windows-x64.zip" "release/bdsm-link-${VERSION}-windows-x64-setup.exe")
+          for f in "${files[@]}"; do [ -f "$f" ] || { echo "::error::Arquivo da release ausente: $f"; exit 1; }; done
+          shopt -s nullglob
+          pdbs=(release/${BUILD_CONFIG}/${PLUGIN_NAME}/bin/64bit/*.pdb)
+          ls -la "${files[@]}" "${pdbs[@]}"
+          gh release create "${GITHUB_REF_NAME}" "${files[@]}" "${pdbs[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "BDSM Link para OBS Studio ${ver}" \
+            --title "BDSM Link para OBS Studio ${VERSION}" \
             --notes "Plugin nativo (dock + tally) para OBS Studio 32.x, Windows x64. Instale com o arquivo *-setup.exe (padrao: %PROGRAMDATA%\\obs-studio\\plugins\\bdsm-link, exige administrador) ou extraia a pasta bdsm-link do ZIP na pasta de plugins do OBS em ProgramData. Para receber o video do celular ha DOIS caminhos: (1) NDI, que requer o DistroAV (plugin NDI do OBS) e o NDI Runtime (NAO incluidos); (2) a fonte BDSM (BSP), protocolo proprio, que decodifica com o FFmpeg que o proprio OBS ja traz (nada a instalar). NAO use junto com o script Python bdsm_link_obs.py. Veja o README.md."
 
-      # Publicados na Release, ZIP e instalador nao precisam mais ficar como artefatos (cota da conta). O PDB fica.
-      - name: Apagar ZIP e instalador dos artefatos do run
-        if: ${{ always() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
-          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API" \
-            | jq -r '.artifacts[] | select(.name | endswith("-pdb") | not) | "\(.id) \(.name)"' \
-            | while read -r ID NAME; do
-                echo "Apagando artefato $NAME ($ID)"
-                curl -sS -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-                  "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ID}" || echo "::warning::Nao foi possivel apagar $NAME"
-              done
