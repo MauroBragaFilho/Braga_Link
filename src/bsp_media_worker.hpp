@@ -30,7 +30,8 @@ public:
 	virtual ~IBspSink() = default;
 	virtual void on_video(const VideoFrameView &v) = 0;
 	virtual void on_audio(const AudioFrameView &a) = 0;
-	// "Sem sinal" (UI): a fonte deve parar de mostrar o ultimo quadro. Chamado na thread da UI.
+	// "Sem sinal": a fonte deve parar de mostrar o ultimo quadro. Chamado na thread da UI (troca de
+	// estado da sessao) E na thread de midia (ao parar a midia); a implementacao precisa ser thread-safe.
 	virtual void on_no_signal() {}
 };
 
@@ -86,6 +87,9 @@ private:
 	bool bound_ = false;
 	int port_ = 0;
 	bool have_cfg_ = false, have_format_ = false, have_unconfigure_ = false, have_preset_ = false;
+	// Limpar a fonte na thread de midia: posto pelo unconfigure() e NAO apagado pelo configure() seguinte
+	// (uma reconexao rapida pode chegar antes de o laco rodar).
+	bool clear_sink_ = false;
 	WorkerConfig cfg_;
 	bdsm::bsp::Welcome format_;
 	bdsm::bsp::LatencyPreset preset_ = bdsm::bsp::LatencyPreset::Balanced;

@@ -82,7 +82,7 @@ ObsBspScan scan_bsp()
 	return scan;
 }
 
-BspAddOutcome add_bsp_source_for(const std::string &device_name, const std::string &host)
+BspAddOutcome add_bsp_source_for(const std::string &device_name, const std::string &host, const std::string &link_key)
 {
 	BspAddOutcome out;
 	ObsBspScan scan = scan_bsp();
@@ -111,9 +111,13 @@ BspAddOutcome add_bsp_source_for(const std::string &device_name, const std::stri
 		src = obs_get_source_by_name(plan.source_name.c_str()); // referencia nova
 	} else { // CreateNew
 		obs_data_t *settings = obs_data_create();
-		obs_data_set_string(settings, bdsm::bsp::kSettingDevice,
-				    device_name.empty() ? "" : ("BDSM (" + device_name + ")").c_str());
+		const std::string device = device_name.empty() ? std::string() : "BDSM (" + device_name + ")";
+		obs_data_set_string(settings, bdsm::bsp::kSettingDevice, device.c_str());
 		obs_data_set_string(settings, bdsm::bsp::kSettingLastHost, host.c_str());
+		if (!link_key.empty()) { // so vale enquanto `device` for este (ver read_config)
+			obs_data_set_string(settings, bdsm::bsp::kSettingLinkKey, link_key.c_str());
+			obs_data_set_string(settings, bdsm::bsp::kSettingLinkDevice, device.c_str());
+		}
 		src = obs_source_create(bdsm::bsp::kBspSourceId, plan.source_name.c_str(), settings, nullptr);
 		obs_data_release(settings);
 	}

@@ -84,16 +84,23 @@ struct VideoDecoder::Impl {
 	std::vector<uint8_t> padded;
 
 	~Impl() { release(); }
+	// As DLLs do FFmpeg sao delay-load: QUALQUER chamada av_*/sws_* sem elas derruba o OBS (excecao
+	// 0xC06D007E). Por isso so libera o que foi alocado; sem nada alocado (open nunca chamado ou DLLs
+	// ausentes) nao toca no FFmpeg. Um ponteiro nao nulo garante que as DLLs ja estao carregadas.
 	void release()
 	{
 		if (sws) {
 			sws_freeContext(sws);
 			sws = nullptr;
 		}
-		av_frame_free(&conv);
-		av_frame_free(&frame);
-		av_packet_free(&pkt);
-		avcodec_free_context(&ctx);
+		if (conv)
+			av_frame_free(&conv);
+		if (frame)
+			av_frame_free(&frame);
+		if (pkt)
+			av_packet_free(&pkt);
+		if (ctx)
+			avcodec_free_context(&ctx);
 	}
 };
 
@@ -112,11 +119,11 @@ void VideoDecoder::flush()
 
 bool VideoDecoder::open(bdsm::bsp::NalCodec codec)
 {
-	close();
-	if (!ffmpeg_available()) {
+	if (!ffmpeg_available()) { // antes de qualquer chamada ao FFmpeg (delay-load)
 		error_ = "DLLs do FFmpeg (avcodec-62/avutil-60/swscale-9) nao encontradas no OBS em uso";
 		return false;
 	}
+	close();
 	const AVCodec *c = avcodec_find_decoder(codec == bdsm::bsp::NalCodec::Hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 	if (!c) {
 		error_ = "decodificador de video nao encontrado no FFmpeg do OBS";
@@ -245,11 +252,15 @@ struct AudioDecoder::Impl {
 	std::vector<float> planar[8];
 
 	~Impl() { release(); }
+	// Mesma regra do video: so toca no FFmpeg (delay-load) para liberar o que foi alocado.
 	void release()
 	{
-		av_frame_free(&frame);
-		av_packet_free(&pkt);
-		avcodec_free_context(&ctx);
+		if (frame)
+			av_frame_free(&frame);
+		if (pkt)
+			av_packet_free(&pkt);
+		if (ctx)
+			avcodec_free_context(&ctx);
 	}
 };
 
@@ -266,11 +277,11 @@ void AudioDecoder::flush()
 
 bool AudioDecoder::open(bdsm::bsp::AudioCodec codec, int sample_rate, int channels, const bdsm::bsp::Bytes &config)
 {
-	close();
-	if (!ffmpeg_available()) {
+	if (!ffmpeg_available()) { // antes de qualquer chamada ao FFmpeg (delay-load)
 		error_ = "DLLs do FFmpeg (avcodec-62/avutil-60/swscale-9) nao encontradas no OBS em uso";
 		return false;
 	}
+	close();
 	if (channels < 1 || channels > 8) {
 		error_ = "numero de canais de audio nao suportado";
 		return false;

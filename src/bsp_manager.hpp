@@ -31,11 +31,13 @@ struct BspConfig {
 	std::string device_name; // celular escolhido na lista ("BDSM (Scorpio)")
 	std::string manual;      // "IP[:porta]" manual (tem prioridade)
 	std::string last_host;   // ultimo IP conhecido (gravado pelo dock ao criar a fonte)
+	std::string link_key;    // chave do celular no Link ("host:porta"); vazia se `device` foi trocado
 	int preset = 1;          // 0 baixa latencia, 1 equilibrado, 2 estavel
 
 	bool same_target(const BspConfig &o) const
 	{
-		return device_name == o.device_name && manual == o.manual && last_host == o.last_host;
+		return device_name == o.device_name && manual == o.manual && last_host == o.last_host &&
+		       link_key == o.link_key;
 	}
 };
 

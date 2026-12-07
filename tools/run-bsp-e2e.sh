@@ -40,11 +40,20 @@ PYEOF
     sleep 0.5
   done
   echo "=== cenario: $name ($*)"
-  "$OUT/bsp_core_client" 127.0.0.1 "$PORT" "$TOKEN" "$SECS" || fail=1
+  "$OUT/bsp_core_client" 127.0.0.1 "$PORT" "$TOKEN" "$SECS" | tee "$OUT/client_$name.log"
+  [ "${PIPESTATUS[0]}" = 0 ] || fail=1
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   sleep 1
 }
 run aead_limpo
+# O cliente usa o preset "Baixa latencia" (piso 40 ms) e o simulador anuncia latencyMs=40, como o app:
+# sem perda, o atraso tem de ficar abaixo de 80 ms (com latencyMs=80 o preset ficava travado em 80).
+atraso=$(grep -o "atraso=[0-9]*ms" "$OUT/client_aead_limpo.log" | tail -n 1 | tr -dc "0-9")
+if [ -n "$atraso" ] && [ "$atraso" -lt 80 ]; then
+  echo "preset Low: atraso alvo ${atraso} ms (WELCOME latencyMs=40) OK"
+else
+  echo "FALHA: preset Low deveria ficar abaixo de 80 ms, ficou em '${atraso:-?}' ms"; fail=1
+fi
 run sem_aead --no-aead
 run perda_e_reordenacao --loss 3 --reorder 5 --jitter 15 --seed 7 --bitrate-kbps 800
 run duplicados --duplicate 5 --jitter 10 --seed 3 --rtcp-sr

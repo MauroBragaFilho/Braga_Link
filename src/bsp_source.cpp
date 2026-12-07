@@ -138,6 +138,11 @@ BspConfig read_config(obs_data_t *s)
 		c.manual = m;
 	if (const char *h = obs_data_get_string(s, bdsm::bsp::kSettingLastHost))
 		c.last_host = h;
+	// a chave do Link so vale para o celular para o qual o dock a gravou (o usuario pode trocar `device`)
+	const char *lk = obs_data_get_string(s, bdsm::bsp::kSettingLinkKey);
+	const char *ld = obs_data_get_string(s, bdsm::bsp::kSettingLinkDevice);
+	if (lk && *lk && ld && c.device_name == ld)
+		c.link_key = lk;
 	c.preset = (int)obs_data_get_int(s, bdsm::bsp::kSettingLatency);
 	if (c.preset < 0 || c.preset > 2)
 		c.preset = 1;

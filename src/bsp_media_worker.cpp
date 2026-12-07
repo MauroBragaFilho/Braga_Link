@@ -80,6 +80,7 @@ void BspMediaWorker::unconfigure()
 	QMutexLocker l(&mu_);
 	have_unconfigure_ = true;
 	have_cfg_ = false;
+	clear_sink_ = true;
 }
 
 WorkerSnapshot BspMediaWorker::snapshot() const
@@ -156,6 +157,7 @@ void BspMediaWorker::run()
 
 	while (!stop_.load()) {
 		// ---- comandos vindos da UI
+		bool clear_sink = false;
 		{
 			QMutexLocker l(&mu_);
 			if (have_unconfigure_) {
@@ -163,6 +165,13 @@ void BspMediaWorker::run()
 				r.pl.reset();
 				r.vdec.close();
 				r.adec.close();
+			}
+			// A UI ja limpou a fonte, mas um quadro do jitter buffer pode ter saido depois disso nesta
+			// thread (o unconfigure e assincrono). Limpa de novo aqui, antes de qualquer quadro do
+			// pipeline novo (que, se houver, e criado logo abaixo) e fora do lock (o sink chama o OBS).
+			if (clear_sink_) {
+				clear_sink_ = false;
+				clear_sink = true;
 			}
 			if (have_cfg_) {
 				have_cfg_ = false;
@@ -198,6 +207,8 @@ void BspMediaWorker::run()
 					r.pl->on_sr(sr);
 			sr_queue_.clear();
 		}
+		if (clear_sink && sink_)
+			sink_->on_no_signal();
 
 		// ---- espera por datagramas ate o proximo instante util
 		int64_t now = steady_ns();

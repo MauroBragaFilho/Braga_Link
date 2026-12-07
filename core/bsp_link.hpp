@@ -25,6 +25,11 @@ constexpr const char *kSettingDevice = "device";       // nome do celular escolh
 constexpr const char *kSettingManual = "manual";       // "IP[:porta]" digitado
 constexpr const char *kSettingLastHost = "last_host";  // ultimo IP conhecido (gravado pelo dock)
 constexpr const char *kSettingLatency = "latency";     // 0 baixa / 1 equilibrado / 2 estavel
+// Chave do celular no Link ("host:porta" em que foi pareado) e o `device` para o qual ela foi gravada.
+// O dock grava as duas ao criar a fonte; a chave so vale enquanto `device` nao for trocado. Serve para
+// achar o token mesmo depois de o IP do celular mudar (o Link guarda o token por essa chave).
+constexpr const char *kSettingLinkKey = "link_key";
+constexpr const char *kSettingLinkDevice = "link_device";
 
 // Um celular anunciado por mDNS.
 struct BspEndpoint {
@@ -47,8 +52,26 @@ std::vector<BspEndpoint> bsp_endpoints_from(const std::vector<ServiceInstance> &
 // "192.168.0.20", "192.168.0.20:7070", "http://host:7071/": porta padrao 7070. false se invalido.
 bool parse_bsp_endpoint(const std::string &text, Endpoint &out);
 
-// Nome do celular sem o envoltorio "BDSM (...)", sem maiusculas e com espacos normalizados.
+// Nome do celular sem o envoltorio "BDSM (...)", sem maiusculas e com espacos normalizados. O sufixo
+// de conflito do mDNS depois do envoltorio tambem sai: o Android renomeia "BDSM (X)" para
+// "BDSM (X) (2)" quando outro servico ja usa o nome, e os dois continuam sendo o celular "x".
 std::string normalize_device_name(const std::string &name);
+
+// De que lado pode estar o fabricante a mais no nivel 2 de match_device_name: o dock usa
+// "fabricante modelo" quando o Android nao tem nome definido, e o anuncio BSP usa so o modelo.
+enum class MakerPrefix {
+	InWant,      // `want` e o nome do dock e `names` sao anuncios mDNS (BspBrowser::findByName)
+	InCandidate, // `want` e o nome da fonte e `names` sao nomes do Link (DeviceManager::bspCredentials)
+};
+
+// Indice, em `names`, do nome do mesmo celular que `want` (o gravado na fonte ou no dock), ou -1.
+// 1) igual depois de normalizar. Varios iguais (dois celulares com o mesmo nome, um deles renomeado
+//    pelo mDNS para "(2)"): fica com o de `hosts[i] == preferred_host`; senao, com o de nome bruto
+//    identico a `want` (o usuario escolheu aquele item); senao -1, nunca "o primeiro".
+// 2) o mesmo nome com um FABRICANTE conhecido a mais na frente, so do lado dado por `maker`
+//    ("samsung sm-s921b" x "sm-s921b"). So aceita candidato UNICO (ambiguo = -1).
+int match_device_name(const std::string &want, const std::vector<std::string> &names, MakerPrefix maker,
+		      const std::vector<std::string> &hosts = {}, const std::string &preferred_host = {});
 
 // ---- botao "Adicionar fonte BSP a cena atual" -------------------------------------------------
 struct ObsBspSourceInfo {

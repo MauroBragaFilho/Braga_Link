@@ -87,6 +87,9 @@ using T = SessionAction::Type;
 
 SessionActions SessionMachine::begin_connect(bool endpoint_known, int64_t now_ms)
 {
+	// Conexao nova = sessao nova: a pausa (STOP) era da sessao anterior. Se a fonte continuar
+	// pausada, ela manda STOP de novo depois do READY.
+	paused_ = false;
 	if (endpoint_known) {
 		enter(SessionState::Connecting, now_ms);
 		return {{T::ConnectTcp, 0}};
@@ -159,6 +162,7 @@ SessionActions SessionMachine::fail(SessionError e, int64_t now_ms)
 	if (state_ == SessionState::Idle)
 		return {};
 	error_ = e;
+	paused_ = false; // a sessao caiu: a pausa nao vale para a proxima (nem trava a reconexao por silencio)
 	// credencial recusada/ausente nao se resolve sozinha: tenta devagar (15 s)
 	int64_t delay = (int64_t)(backoff_.next() * 1000.0);
 	if (e == SessionError::Auth || e == SessionError::NoCredentials || e == SessionError::Version ||
@@ -193,6 +197,7 @@ SessionActions SessionMachine::on_reconnect_due(bool endpoint_known, int64_t now
 {
 	if (state_ != SessionState::Reconnecting)
 		return {};
+	paused_ = false; // redundante com o begin_connect, mas explicito: a reconexao nunca herda a pausa
 	return begin_connect(endpoint_known, now_ms);
 }
 

@@ -206,13 +206,27 @@ std::vector<bdsm::bsp::BspEndpoint> BspBrowser::endpoints() const
 	return out;
 }
 
-std::optional<bdsm::bsp::BspEndpoint> BspBrowser::findByName(const std::string &name) const
+std::optional<bdsm::bsp::BspEndpoint> BspBrowser::findByName(const std::string &name, const std::string &preferredHost) const
 {
-	const std::string want = bdsm::bsp::normalize_device_name(name);
-	if (want.empty())
+	const std::vector<bdsm::bsp::BspEndpoint> eps = endpoints();
+	std::vector<std::string> names, hosts;
+	for (const auto &ep : eps) {
+		names.push_back(ep.name);
+		hosts.push_back(ep.host);
+	}
+	// o nome da fonte vem do dock ("fabricante modelo" sem nome no Android); o anuncio traz so o modelo
+	const int i = bdsm::bsp::match_device_name(name, names, bdsm::bsp::MakerPrefix::InWant, hosts, preferredHost);
+	if (i < 0)
+		return std::nullopt;
+	return eps[(size_t)i];
+}
+
+std::optional<bdsm::bsp::BspEndpoint> BspBrowser::findByHost(const std::string &host) const
+{
+	if (host.empty())
 		return std::nullopt;
 	for (const auto &ep : endpoints())
-		if (bdsm::bsp::normalize_device_name(ep.name) == want)
+		if (ep.host == host)
 			return ep;
 	return std::nullopt;
 }

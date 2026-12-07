@@ -799,7 +799,7 @@ void BdsmDock::onAddBsp(const std::string &key)
 		return;
 	BspAddOutcome o;
 	try {
-		o = add_bsp_source_for(d->state ? d->state->device_name : std::string(), d->ep.host);
+		o = add_bsp_source_for(d->state ? d->state->device_name : std::string(), d->ep.host, d->key);
 	} catch (const std::exception &e) { // nunca derrubar o OBS
 		showMessage(QString::fromUtf8(e.what()), true);
 		return;

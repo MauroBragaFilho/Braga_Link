@@ -190,7 +190,7 @@ void DeviceManager::setMapping(const std::string &key, const std::string &source
 }
 
 std::optional<BspCredentials> DeviceManager::bspCredentials(const std::string &host, int linkPort,
-							    const std::string &deviceName) const
+							    const std::string &deviceName, const std::string &linkKey) const
 {
 	const Device *best = nullptr;
 	for (const auto &k : order_) {
@@ -200,18 +200,31 @@ std::optional<BspCredentials> DeviceManager::bspCredentials(const std::string &h
 		if (!best || (linkPort > 0 && d->ep.port == linkPort))
 			best = d;
 	}
-	if (!best) { // o IP pode ter mudado (DHCP): tenta pelo nome do aparelho
-		const std::string want = bdsm::bsp::normalize_device_name(deviceName);
-		if (!want.empty()) {
-			for (const auto &k : order_) {
-				const Device *d = device(k);
-				if (d && store_->has_token(k) &&
-				    bdsm::bsp::normalize_device_name(d->displayName().toStdString()) == want) {
-					best = d;
-					break;
-				}
+	// Chave gravada na fonte: o Link guarda o token por "host:porta" e nao segue a troca de IP.
+	const Device *byKey = (!linkKey.empty() && store_->has_token(linkKey)) ? device(linkKey) : nullptr;
+	if (best && byKey && best != byKey) {
+		// O DHCP pode ter dado ao celular o IP antigo de OUTRO aparelho pareado: o do IP so vale se o
+		// nome dele (o que o Link informa) for o desta fonte; senao, o token certo e o da chave.
+		const std::vector<std::string> n = {best->displayName().toStdString()};
+		if (bdsm::bsp::match_device_name(deviceName, n, bdsm::bsp::MakerPrefix::InCandidate) != 0)
+			best = byKey;
+	}
+	if (!best)
+		best = byKey;
+	if (!best) { // o IP mudou e a fonte nao tem a chave: tenta pelo nome do aparelho
+		std::vector<const Device *> cands;
+		std::vector<std::string> names;
+		for (const auto &k : order_) {
+			const Device *d = device(k);
+			if (d && store_->has_token(k)) {
+				cands.push_back(d);
+				names.push_back(d->displayName().toStdString());
 			}
 		}
+		// o nome do Link pode ser "fabricante modelo" e o da fonte (escolhido na lista mDNS) so o modelo
+		const int i = bdsm::bsp::match_device_name(deviceName, names, bdsm::bsp::MakerPrefix::InCandidate);
+		if (i >= 0)
+			best = cands[(size_t)i];
 	}
 	if (!best)
 		return std::nullopt;

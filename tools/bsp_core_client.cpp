@@ -14,6 +14,14 @@
 #include <vector>
 
 #ifdef _WIN32
+// sem NOMINMAX, o windows.h (via winsock2.h) define min/max como macros e quebra std::min/std::max
+// dos cabecalhos do core (bsp_jitter.hpp, util.hpp) no MSVC: erro C2589
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET sock_t;

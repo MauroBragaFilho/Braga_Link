@@ -34,8 +34,11 @@ public:
 
 	// Celulares vistos nos ultimos 45 s, ordenados por nome.
 	std::vector<bdsm::bsp::BspEndpoint> endpoints() const;
-	// Casa por nome normalizado ("BDSM (Scorpio)" == "Scorpio").
-	std::optional<bdsm::bsp::BspEndpoint> findByName(const std::string &name) const;
+	// Casa pelo nome (bdsm::bsp::match_device_name: "BDSM (Scorpio)" == "Scorpio" == "BDSM (Scorpio) (2)";
+	// "samsung SM-X" == "SM-X" se for o unico). Empate: prefere o anuncio em `preferredHost`.
+	std::optional<bdsm::bsp::BspEndpoint> findByName(const std::string &name, const std::string &preferredHost = {}) const;
+	// Anuncio BSP do celular nesse IP (a porta real do controle, que pode nao ser 7070).
+	std::optional<bdsm::bsp::BspEndpoint> findByHost(const std::string &host) const;
 
 signals:
 	void changed();

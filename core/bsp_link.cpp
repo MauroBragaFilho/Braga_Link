@@ -129,11 +129,48 @@ bool parse_bsp_endpoint(const std::string &text, Endpoint &out)
 	return true;
 }
 
+namespace {
+
+// "X (2)" -> "X": sufixo de conflito de nome do mDNS (1 a 3 digitos entre parenteses, no fim).
+std::string strip_conflict_suffix(const std::string &s)
+{
+	if (s.size() < 4 || s.back() != ')')
+		return s;
+	size_t open = s.rfind('(');
+	if (open == std::string::npos || open == 0 || s[open - 1] != ' ')
+		return s;
+	size_t digits = s.size() - 1 - (open + 1);
+	if (digits < 1 || digits > 3)
+		return s;
+	for (size_t i = open + 1; i + 1 < s.size(); ++i)
+		if (s[i] < '0' || s[i] > '9')
+			return s;
+	return s.substr(0, open - 1);
+}
+
+std::string trim_ascii(const std::string &s)
+{
+	size_t b = 0, e = s.size();
+	while (b < e && (s[b] == ' ' || s[b] == '\t'))
+		++b;
+	while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t'))
+		--e;
+	return s.substr(b, e - b);
+}
+
+} // namespace
+
 std::string normalize_device_name(const std::string &name)
 {
-	std::string s = name;
-	// tira "BDSM (" ... ")"
+	std::string s = trim_ascii(name);
+	// tira "BDSM (" ... ")", inclusive com o sufixo de conflito do mDNS depois dele ("BDSM (X) (2)")
 	std::string l = lower_ascii(s);
+	if (l.rfind("bdsm (", 0) == 0) {
+		std::string t = strip_conflict_suffix(s);
+		if (!t.empty() && t.back() == ')')
+			s = t;
+	}
+	l = lower_ascii(s);
 	if (l.rfind("bdsm (", 0) == 0 && !s.empty() && s.back() == ')')
 		s = s.substr(6, s.size() - 7);
 	std::string out;
@@ -153,6 +190,64 @@ std::string normalize_device_name(const std::string &name)
 	while (!out.empty() && out.back() == ' ')
 		out.pop_back();
 	return out;
+}
+
+int match_device_name(const std::string &want, const std::vector<std::string> &names, MakerPrefix maker,
+		      const std::vector<std::string> &hosts, const std::string &preferred_host)
+{
+	const std::string w = normalize_device_name(want);
+	if (w.empty())
+		return -1;
+	auto host_of = [&](size_t i) { return i < hosts.size() ? hosts[i] : std::string(); };
+	// 1) igual
+	std::vector<size_t> same;
+	for (size_t i = 0; i < names.size(); ++i)
+		if (normalize_device_name(names[i]) == w)
+			same.push_back(i);
+	if (same.size() == 1)
+		return (int)same[0];
+	if (same.size() > 1) {
+		if (!preferred_host.empty())
+			for (size_t i : same)
+				if (host_of(i) == preferred_host)
+					return (int)i;
+		const std::string raw = lower_ascii(trim_ascii(want));
+		for (size_t i : same)
+			if (lower_ascii(trim_ascii(names[i])) == raw)
+				return (int)i;
+		return -1; // ambiguo: melhor nao achar do que abrir a camera de outro celular
+	}
+	// 2) <fabricante conhecido> + " " + o outro nome; so com candidato unico
+	static const char *const kMakers[] = {
+		"samsung", "motorola", "xiaomi", "redmi", "poco", "google", "oneplus", "oppo", "realme", "vivo",
+		"iqoo", "huawei", "honor", "sony", "lge", "lg", "asus", "nokia", "hmd", "zte", "nubia", "tcl",
+		"alcatel", "lenovo", "nothing", "fairphone", "tecno", "infinix", "itel", "positivo", "multilaser",
+		"meizu", "sharp", "kyocera", "htc", "blackview", "ulefone", "doogee", "umidigi", "oukitel", "cubot",
+		"unihertz", "blu", "wiko", "cat"};
+	auto prefixed = [](const std::string &longer, const std::string &shorter) {
+		if (shorter.size() < 2 || longer.size() <= shorter.size() + 1)
+			return false;
+		size_t cut = longer.size() - shorter.size();
+		if (longer.compare(cut, std::string::npos, shorter) != 0 || longer[cut - 1] != ' ')
+			return false;
+		const std::string maker = longer.substr(0, cut - 1);
+		for (const char *m : kMakers)
+			if (maker == m)
+				return true;
+		return false;
+	};
+	int found = -1;
+	for (size_t i = 0; i < names.size(); ++i) {
+		const std::string n = normalize_device_name(names[i]);
+		if (n.empty())
+			continue;
+		if (!(maker == MakerPrefix::InWant ? prefixed(w, n) : prefixed(n, w)))
+			continue;
+		if (found >= 0)
+			return -1; // ambiguo
+		found = (int)i;
+	}
+	return found;
 }
 
 std::string friendly_bsp_source_name(const std::string &device_name)

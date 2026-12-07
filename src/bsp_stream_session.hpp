@@ -58,6 +58,9 @@ private:
 	void handleWelcome(const bdsm::bsp::ControlMessage &m);
 	void onTick();
 	void fail(bdsm::bsp::SessionError e, const char *why);
+	// Chamado depois de toda mudanca da maquina de estados: registra a troca e limpa a fonte no OBS
+	// quando ela deixa de estar ao vivo (queda de TCP, BYE, ERROR, Reconectar agora, timeout).
+	void noteStateChange();
 	int64_t nowMs() const { return clock_.elapsed(); }
 	void publish();
 
@@ -88,6 +91,7 @@ private:
 	WorkerSnapshot snap_;
 	std::string last_state_log_;
 	bool browser_ref_ = false;
+	bdsm::bsp::SessionState notified_state_ = bdsm::bsp::SessionState::Idle;
 	int last_pub_state_ = -1;
 	int64_t last_pub_ms_ = -100000;
 };

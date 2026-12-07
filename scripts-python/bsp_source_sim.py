@@ -2030,7 +2030,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--bind", default="0.0.0.0", help="endereco de escuta (padrao: 0.0.0.0)")
     g.add_argument("--port", type=int, default=7070, help="porta TCP de controle (padrao: 7070; 0 = qualquer)")
     g.add_argument("--feedback-port", type=int, default=7071, help="porta UDP de retorno (padrao: 7071)")
-    g.add_argument("--latency", type=int, default=80, help="net.latencyMs do WELCOME (padrao: 80)")
+    g.add_argument("--latency", type=int, default=40,
+                   help="net.latencyMs do WELCOME (padrao: 40, o mesmo do app BDSM; o receptor usa como piso)")
     g.add_argument("--client-id", default="obs-sim-0001", help="clientId usado no HELLO das capturas")
     g.add_argument("--mdns", action="store_true", help="anuncia _bsp._tcp.local por mDNS (melhor esforco)")
     g.add_argument("--ffmpeg", help="caminho do ffmpeg (padrao: PATH, depois %%LOCALAPPDATA%%\\ffmpeg\\bin)")

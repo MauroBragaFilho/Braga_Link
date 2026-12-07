@@ -80,9 +80,10 @@ public:
 	bool autoRepair() const { return autoRepair_; }
 
 	// Token do celular pareado para o BSP: casa pelo IP (preferindo a porta do Link `link_port`, se
-	// conhecida) e, se nao achar, pelo nome do aparelho. nullopt = nao pareado. Thread da UI.
-	std::optional<BspCredentials> bspCredentials(const std::string &host, int linkPort,
-						     const std::string &deviceName) const;
+	// conhecida); se nao achar, pela chave do Link gravada na fonte (`linkKey`, vale mesmo com o IP
+	// novo e o celular fora do Link) e, por fim, pelo nome do aparelho. nullopt = nao pareado. Thread da UI.
+	std::optional<BspCredentials> bspCredentials(const std::string &host, int linkPort, const std::string &deviceName,
+						     const std::string &linkKey = {}) const;
 
 signals:
 	void changed();                                  // algo mudou na lista/estado (coalescido pela UI)

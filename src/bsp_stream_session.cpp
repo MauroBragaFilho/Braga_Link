@@ -112,8 +112,16 @@ bool BspSession::resolve(Resolved &out)
 		r.host = ep.host;
 		r.port = ep.port;
 		r.name = cfg_.device_name;
-	} else if (!cfg_.device_name.empty()) {
-		if (auto e = mgr_->browser()->findByName(cfg_.device_name)) {
+	} else if (!cfg_.device_name.empty() || !cfg_.last_host.empty()) {
+		// 1) anuncio mDNS pelo nome (segue o celular quando o IP muda); 2) anuncio no ultimo IP conhecido
+		// (nome anunciado diferente do gravado, ex.: renomeado no NDI; pega a porta real); 3) ultimo IP
+		// na porta padrao, sem anuncio visto ainda. Fonte criada pelo dock sem nome conhecido: so 2 e 3.
+		std::optional<BspEndpoint> e;
+		if (!cfg_.device_name.empty())
+			e = mgr_->browser()->findByName(cfg_.device_name, cfg_.last_host);
+		if (!e)
+			e = mgr_->browser()->findByHost(cfg_.last_host);
+		if (e) {
 			r.host = e->host;
 			r.port = e->port;
 			r.link_port = e->link_port;
@@ -125,9 +133,6 @@ bool BspSession::resolve(Resolved &out)
 		} else {
 			return false;
 		}
-	} else if (!cfg_.last_host.empty()) { // fonte criada pelo dock de um celular ainda sem nome conhecido
-		r.host = cfg_.last_host;
-		r.port = kDefaultControlPort;
 	} else {
 		return false;
 	}
@@ -169,7 +174,28 @@ void BspSession::exec(const SessionActions &acts)
 			break;
 		}
 	}
+	// Depois das acoes. O StopMedia so PEDE ao worker para parar (assincrono): um quadro que ja estava
+	// saindo pode aparecer depois desta limpeza, por isso o worker limpa de novo ao processar o pedido.
+	noteStateChange();
 	publish();
+}
+
+void BspSession::noteStateChange()
+{
+	if (shut_)
+		return; // a fonte esta sendo destruida
+	const SessionState st = sm_.state();
+	if (st == notified_state_)
+		return;
+	const SessionState before = notified_state_;
+	notified_state_ = st;
+	auto live = [](SessionState s) { return s == SessionState::Ready || s == SessionState::Receiving; };
+	// Qualquer saida de Ready/Receiving (inclusive fora do tick: TCP fechado, BYE, ERROR, "Reconectar
+	// agora") limpa a fonte; antes so o tick limpava e o ultimo quadro ficava congelado.
+	if (live(before) && !live(st) && sink_)
+		sink_->on_no_signal();
+	bsp_log(QStringLiteral("BSP '%1': estado: %2")
+			.arg(QString::fromStdString(cfg_.device_name), QString::fromUtf8(state_name(st))));
 }
 
 void BspSession::fail(SessionError e, const char *why)
@@ -192,7 +218,8 @@ void BspSession::openTcp()
 		fail(SessionError::Timeout, "aguardando o gerenciador de dispositivos do Link");
 		return;
 	}
-	std::optional<BspCredentials> cred = mgr_->devices()->bspCredentials(r.host, r.link_port, cfg_.device_name);
+	std::optional<BspCredentials> cred =
+		mgr_->devices()->bspCredentials(r.host, r.link_port, cfg_.device_name, cfg_.link_key);
 	if (!cred) {
 		fail(SessionError::NoCredentials, "celular nao pareado no dock BDSM Link");
 		return;
@@ -417,7 +444,6 @@ void BspSession::onTick()
 	if (shut_)
 		return;
 	const int64_t now = nowMs();
-	const SessionState before = sm_.state();
 	exec(sm_.tick(now));
 	switch (sm_.state()) {
 	case SessionState::Discovering: {
@@ -460,13 +486,7 @@ void BspSession::onTick()
 	default:
 		break;
 	}
-	if (before != sm_.state() && (sm_.state() == SessionState::NoSignal || sm_.state() == SessionState::Reconnecting) && sink_)
-		sink_->on_no_signal();
-	if (before != sm_.state()) {
-		bsp_log(QStringLiteral("BSP '%1': estado: %2")
-				.arg(QString::fromStdString(cfg_.device_name), QString::fromUtf8(state_name(sm_.state()))));
-	}
-	publish();
+	publish(); // as trocas de estado do tick passam pelo exec() -> noteStateChange()
 }
 
 // Avisa o dock, no maximo 1x por segundo (ou na hora, quando o estado muda).

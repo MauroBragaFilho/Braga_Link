@@ -30,6 +30,8 @@ struct BspAddOutcome {
 
 // Executa bdsm::bsp::plan_add_bsp_source na cena alvo. `device_name`: nome do aparelho no dock;
 // `host`: IP do celular (gravado como `last_host` ao criar a fonte).
-BspAddOutcome add_bsp_source_for(const std::string &device_name, const std::string &host);
+// `link_key`: chave do celular no Link ("host:porta"), gravada na fonte nova para achar o token mesmo
+// depois de o IP mudar.
+BspAddOutcome add_bsp_source_for(const std::string &device_name, const std::string &host, const std::string &link_key = {});
 
 } // namespace bdsm_qt

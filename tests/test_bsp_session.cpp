@@ -112,6 +112,44 @@ TEST(bsp_session_pause_does_not_reconnect)
 	CHECK(m.state() == SessionState::Receiving);
 }
 
+// R-3: uma sessao que caiu pausada (STOP da fonte) nao pode passar a pausa para a proxima; senao a
+// nova sessao fica "Pausado" e a reconexao por silencio nunca dispara.
+TEST(bsp_session_reconnect_does_not_inherit_pause)
+{
+	SessionMachine m;
+	int64_t t = 0;
+	to_ready(m, t);
+	m.on_media(t);
+	m.on_pause(true); // a fonte mandou STOP
+	CHECK(m.paused());
+	m.on_tcp_closed(t += 100); // a conexao cai com a fonte pausada
+	CHECK(m.state() == SessionState::Reconnecting);
+	CHECK(!m.paused());
+
+	// o mesmo pela BYE, e a reconexao agendada tambem comeca sem pausa
+	m.on_reconnect_due(true, t += 1000);
+	m.on_tcp_connected(t += 10);
+	m.on_welcome(t += 10);
+	CHECK(m.state() == SessionState::Ready);
+	m.on_media(t);
+	m.on_pause(true);
+	m.on_bye(t += 10);
+	CHECK(!m.paused());
+	m.on_pause(true); // mesmo marcada durante a espera, a pausa nao passa para a conexao nova
+	m.on_reconnect_due(true, t += 1000);
+	CHECK(m.state() == SessionState::Connecting);
+	CHECK(!m.paused());
+
+	// sem a pausa herdada, o silencio volta a derrubar e reconectar a sessao nova
+	m.on_tcp_connected(t += 10);
+	m.on_welcome(t += 10);
+	m.tick(t + 5100); // Ready sem midia -> NoSignal
+	CHECK(m.state() == SessionState::NoSignal);
+	m.tick(t + 5100 + 8100);
+	CHECK(m.state() == SessionState::Reconnecting);
+	CHECK(m.last_error() == SessionError::NoMedia);
+}
+
 TEST(bsp_session_ready_without_media_becomes_no_signal_then_reconnects)
 {
 	SessionMachine m;
@@ -407,6 +445,45 @@ TEST(bsp_link_manual_endpoint)
 	CHECK(!parse_bsp_endpoint("1.2.3.4:0", e));
 	CHECK(!parse_bsp_endpoint("1.2.3.4:99999", e));
 	CHECK(!parse_bsp_endpoint("1.2.3.4:abc", e));
+}
+
+// R-5: nome gravado pelo dock x nome anunciado no mDNS `_bsp._tcp`.
+TEST(bsp_link_name_matching_between_dock_and_mdns)
+{
+	// sufixo de conflito do mDNS (o Android renomeia "BDSM (X)" para "BDSM (X) (2)")
+	CHECK_EQ(normalize_device_name("BDSM (Galaxy S20 FE) (2)"), "galaxy s20 fe");
+	CHECK_EQ(normalize_device_name("BDSM (Scorpio) (12)"), "scorpio");
+	CHECK_EQ(normalize_device_name(" BDSM (Scorpio) "), "scorpio");
+	// parenteses que sao do proprio nome nao saem
+	CHECK_EQ(normalize_device_name("BDSM (Cam (2))"), "cam (2)");
+	CHECK_EQ(normalize_device_name("BDSM (2)"), "2");
+	CHECK_EQ(normalize_device_name("Celular (2)"), "celular (2)");
+
+	const auto W = MakerPrefix::InWant;
+	const std::vector<std::string> mdns = {"BDSM (Scorpio)", "BDSM (Galaxy S20 FE) (2)", "BDSM (SM-S921B)"};
+	CHECK_EQ(match_device_name("BDSM (Scorpio)", mdns, W), 0);
+	CHECK_EQ(match_device_name("scorpio", mdns, W), 0);
+	CHECK_EQ(match_device_name("BDSM (Galaxy S20 FE)", mdns, W), 1); // dock sem o sufixo
+	// Android sem nome definido: o dock usa "fabricante modelo" e o anuncio BSP so o modelo
+	CHECK_EQ(match_device_name("BDSM (samsung SM-S921B)", mdns, W), 2);
+	CHECK_EQ(match_device_name("BDSM (Motorola)", mdns, W), -1);
+	CHECK_EQ(match_device_name("", mdns, W), -1);
+	// o fabricante a mais so vale do lado pedido
+	CHECK_EQ(match_device_name("BDSM (SM-S921B)", {"samsung SM-S921B"}, W), -1);
+	CHECK_EQ(match_device_name("BDSM (SM-S921B)", {"samsung SM-S921B"}, MakerPrefix::InCandidate), 0);
+	// ... e so com fabricante conhecido, nunca "qualquer palavra" (seria a camera de outro celular)
+	CHECK_EQ(match_device_name("BDSM (Mauro Galaxy S23)", {"BDSM (Galaxy S23)"}, W), -1);
+	CHECK_EQ(match_device_name("BDSM (Galaxy S20 FE do Mauro)", {"BDSM (Mauro)"}, W), -1);
+	CHECK_EQ(match_device_name("BDSM (samsung SM-A1)", {"BDSM (SM-A1)", "BDSM (SM-A1) (2)"}, W), -1); // dois iguais
+	CHECK_EQ(match_device_name("BDSM (samsung SM-A1)", {"BDSM (Xiaomi SM-A1)"}, W), -1); // outro fabricante
+	// dois celulares com o mesmo nome (o mDNS renomeou um para "(2)"): nunca "o primeiro"
+	const std::vector<std::string> twins = {"BDSM (Cam)", "BDSM (Cam) (2)"};
+	const std::vector<std::string> ips = {"10.0.0.5", "10.0.0.9"};
+	CHECK_EQ(match_device_name("BDSM (Cam)", twins, W, ips, "10.0.0.9"), 1);   // o do ultimo IP conhecido
+	CHECK_EQ(match_device_name("BDSM (Cam) (2)", twins, W, ips, "10.0.0.5"), 0); // idem
+	CHECK_EQ(match_device_name("BDSM (Cam) (2)", twins, W), 1);                  // o item escolhido na lista
+	CHECK_EQ(match_device_name("BDSM (Cam)", twins, W, ips, "10.0.0.7"), 0);
+	CHECK_EQ(match_device_name("cam", twins, W), -1);                             // ambiguo
 }
 
 TEST(bsp_link_names_and_plan)
