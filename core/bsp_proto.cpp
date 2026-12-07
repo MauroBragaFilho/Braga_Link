@@ -223,6 +223,10 @@ void parse_welcome_fields(const Reader &r, const Json &root, Welcome &w, bool is
 		w.net.mtu = nr.get_i("mtu", 200, 1452, false, 1200);
 		w.net.latency_ms = nr.get_i("latencyMs", 0, 2000, false, 80);
 		w.net.fec_k = nr.get_i("fecK", 0, 64, false, 0);
+		w.net.fec_ssrc = nr.get_u32("fecSsrc", false, 0);
+		w.net.fec_pt = nr.get_i("fecPt", 96, 127, false, 98);
+		if (w.net.fec_ssrc == 0)
+			w.net.fec_k = 0; // sem SSRC anunciado nao ha como reconhecer o fluxo FEC
 		w.net.nack = nr.get_bool("nack", false);
 		w.net.feedback_port = nr.get_i("feedbackPort", 0, 65535, false, 0);
 		w.net.aead = nr.get_bool("aead", false);
@@ -411,6 +415,8 @@ std::string build_welcome(const Welcome &w)
 	}
 	s += ",\"net\":{\"mtu\":" + std::to_string(w.net.mtu) + ",\"latencyMs\":" + std::to_string(w.net.latency_ms);
 	s += ",\"fecK\":" + std::to_string(w.net.fec_k) + std::string(",\"nack\":") + (w.net.nack ? "true" : "false");
+	if (w.net.fec_k > 0)
+		s += ",\"fecSsrc\":" + std::to_string(w.net.fec_ssrc) + ",\"fecPt\":" + std::to_string(w.net.fec_pt);
 	s += ",\"feedbackPort\":" + std::to_string(w.net.feedback_port);
 	s += std::string(",\"aead\":") + (w.net.aead ? "true" : "false") + "}";
 	s += ",\"keyframeIntervalMs\":" + std::to_string(w.keyframe_interval_ms);

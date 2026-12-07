@@ -1,7 +1,7 @@
 // Thread de MIDIA do BSP: recebe os datagramas UDP (QUdpSocket criado e usado SO nesta thread, com
 // waitForReadyRead: nao depende do loop de eventos da UI), roda o ReceiverPipeline (core/), decodifica
 // com libavcodec (bsp_decoder) e entrega quadros/audio ao `IBspSink` no instante de reproducao. Tambem
-// envia os pacotes de retorno (PLI e REPORT de 250 ms) pelo mesmo socket.
+// envia os pacotes de retorno (NACK, PLI e REPORT de 250 ms) pelo mesmo socket.
 //
 // REGRAS DE THREAD
 //  - Esta thread NUNCA espera pela UI (nenhum BlockingQueuedConnection, nenhum mutex da UI).
@@ -51,6 +51,7 @@ struct WorkerSnapshot {
 	uint64_t decoded_frames = 0, decode_errors = 0, audio_frames = 0;
 	std::string video_error, audio_error; // vazios se tudo bem
 	uint64_t plis_sent = 0;
+	uint64_t nacks_sent = 0; // datagramas NACK
 };
 
 class BspMediaWorker : public QThread {
@@ -67,6 +68,7 @@ public:
 	void applyFormat(const bdsm::bsp::Welcome &w);     // FORMAT
 	void applySr(const bdsm::bsp::SrMsg &sr);          // SR do controle
 	void setPreset(bdsm::bsp::LatencyPreset p);
+	void setRtt(double ms) { rtt_ms_.store(ms); }      // RTT suavizado do heartbeat (prazo do NACK)
 	void unconfigure();                                 // volta a ignorar pacotes (reconexao)
 	WorkerSnapshot snapshot() const;
 
@@ -81,6 +83,7 @@ private:
 
 	IBspSink *sink_;
 	std::atomic<bool> stop_{false};
+	std::atomic<double> rtt_ms_{0.0};
 
 	mutable QMutex mu_;
 	QWaitCondition bound_cv_;

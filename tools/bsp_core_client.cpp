@@ -4,7 +4,8 @@
 // jitter buffer, SR, heartbeat/RTT, PLI e REPORT. Nao decodifica o video (confere o Annex-B).
 //
 // Compilar e rodar tudo:  tools/run-bsp-e2e.sh     (sobe o simulador, roda o cliente, confere)
-// Uso direto:  bsp_core_client HOST PORTA TOKEN [segundos=6]
+// Uso direto:  bsp_core_client HOST PORTA TOKEN [segundos=6] [caps=nack,fec | nack | fec | none]
+//   caps: o que o cliente anuncia no HELLO (Fase 2); "none" reproduz o receptor da Fase 1 (linha de base).
 // Codigo de saida 0 = quadros e audio chegaram sem falha de autenticacao.
 #include <chrono>
 #include <cstdio>
@@ -74,6 +75,9 @@ int main(int argc, char **argv)
 	const int port = std::atoi(argv[2]);
 	const std::string token = argv[3];
 	const int seconds = argc > 4 ? std::atoi(argv[4]) : 6;
+	const std::string caps = argc > 5 ? argv[5] : "nack,fec";
+	const bool want_nack = caps.find("nack") != std::string::npos;
+	const bool want_fec = caps.find("fec") != std::string::npos;
 #ifdef _WIN32
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -117,8 +121,8 @@ int main(int argc, char **argv)
 	h.nonce.assign(kNonceLen, 0);
 	crypto->random_bytes(h.nonce.data(), h.nonce.size());
 	h.udp_port = udp_port;
-	h.caps.nack = false;
-	h.caps.fec = false;
+	h.caps.nack = want_nack;
+	h.caps.fec = want_fec;
 	h.proof = hello_proof(*crypto, kt, h.nonce);
 	std::string hello = build_hello(h);
 	send(tcp, hello.data(), (int)hello.size(), 0);
@@ -158,8 +162,9 @@ int main(int argc, char **argv)
 		std::fprintf(stderr, "sem WELCOME\n");
 		return 1;
 	}
-	std::printf("WELCOME: %dx%d %s aead=%d feedbackPort=%d latencyMs=%d\n", welcome.video.width, welcome.video.height,
-		    welcome.video.codec.c_str(), welcome.net.aead ? 1 : 0, welcome.net.feedback_port, welcome.net.latency_ms);
+	std::printf("WELCOME: %dx%d %s aead=%d feedbackPort=%d latencyMs=%d nack=%d fecK=%d\n", welcome.video.width,
+		    welcome.video.height, welcome.video.codec.c_str(), welcome.net.aead ? 1 : 0, welcome.net.feedback_port,
+		    welcome.net.latency_ms, welcome.net.nack ? 1 : 0, welcome.net.fec_k);
 
 	if (!welcome.source_proof.empty()) { // prova mutua da fonte (auth.proof)
 		bool good = constant_time_equal(welcome_proof(*crypto, kt, h.nonce, welcome.nonce), welcome.source_proof);
@@ -190,7 +195,8 @@ int main(int argc, char **argv)
 	hb.start(0);
 	std::vector<TimedVideo> v;
 	std::vector<TimedAudio> a;
-	uint64_t frames = 0, keys = 0, audio = 0, bad_au = 0, plis = 0, reports = 0, srs = 0, hbs_rx = 0;
+	uint64_t frames = 0, keys = 0, audio = 0, bad_au = 0, plis = 0, reports = 0, srs = 0, hbs_rx = 0, nack_msgs = 0;
+	std::vector<FbNack> nacks;
 	int64_t last_video_pts_ns = 0, max_gap_ms = 0, first_ns = steady_ns();
 	char ubuf[2048];
 	const int64_t end_ns = first_ns + (int64_t)seconds * kNsPerSec;
@@ -267,7 +273,15 @@ int main(int argc, char **argv)
 			std::string m = build_heartbeat(id, ts);
 			send(tcp, m.data(), (int)m.size(), 0);
 		}
+		pl.set_rtt_ms(hb.srtt_ms());
 		if (welcome.net.feedback_port > 0) {
+			nacks.clear();
+			pl.take_nacks(now, nacks);
+			for (const auto &nk : nacks) {
+				Bytes p = build_feedback_nack(nk);
+				sendto(udp, (const char *)p.data(), (int)p.size(), 0, (sockaddr *)&fb, sizeof fb);
+				++nack_msgs;
+			}
 			if (pl.take_pli_request(now)) {
 				Bytes p = build_feedback_pli(pl.video_ssrc());
 				sendto(udp, (const char *)p.data(), (int)p.size(), 0, (sockaddr *)&fb, sizeof fb);
@@ -292,6 +306,11 @@ int main(int argc, char **argv)
 		    (unsigned long long)st.replays, st.jitter_ms, st.delay_ms, st.kbps, st.fps, (unsigned long long)plis,
 		    (unsigned long long)reports, (unsigned long long)srs, (unsigned long long)hbs_rx, hb.srtt_ms(),
 		    (long long)max_gap_ms, st.shared_clock ? 1 : 0);
+	std::printf("RECUPERACAO: nack=%d fec=%d nack_pacotes=%llu nack_msgs=%llu nack_recuperados=%llu fec_pacotes=%llu "
+		    "fec_recuperados=%llu fec_irrecuperaveis=%llu\n",
+		    st.nack ? 1 : 0, st.fec ? 1 : 0, (unsigned long long)st.nack_packets, (unsigned long long)nack_msgs,
+		    (unsigned long long)st.nack_recovered, (unsigned long long)st.fec_packets,
+		    (unsigned long long)st.fec_recovered, (unsigned long long)st.fec_unrecoverable);
 	CLOSESOCK(tcp);
 	CLOSESOCK(udp);
 	bool ok = frames >= 10 && audio >= 10 && st.auth_failures == 0 && bad_au == 0;

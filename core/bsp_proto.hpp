@@ -78,7 +78,9 @@ struct AudioParams {
 struct NetParams {
 	int mtu = 1200; // maximo de bytes de payload RTP
 	int latency_ms = 80;
-	int fec_k = 0;
+	int fec_k = 0;          // tamanho de grupo do FEC quando ativo (0 = a fonte nao manda FEC); 0.2 item 1
+	uint32_t fec_ssrc = 0;  // SSRC do fluxo FEC (so com fec_k > 0)
+	int fec_pt = 98;
 	bool nack = false;
 	int feedback_port = 0;
 	bool aead = false;

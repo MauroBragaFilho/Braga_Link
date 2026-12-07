@@ -3,6 +3,8 @@
 # tools/bsp_core_client.cpp (so core/) e roda contra o simulador scripts-python/bsp_source_sim.py em
 # loopback, em varios cenarios (com/sem AEAD, com perda, reordenacao, jitter). Precisa de g++, python e
 # ffmpeg (o simulador o usa para gerar o video/audio de teste).
+# Fase 2: compara o cenario de 3% de perda sem recuperacao (receptor da Fase 1), so com NACK, so com FEC e
+# com NACK + FEC (quadros entregues de ~30*segundos esperados, maior buraco, PLIs).
 # Uso: tools/run-bsp-e2e.sh [segundos_por_cenario=6]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,7 +24,9 @@ TOKEN="e2e-token-0123456789abcdef"
 PORT=17070
 FB=17071
 fail=0
-run() { # nome, argumentos extras do simulador
+run() { # [--caps nack,fec|nack|fec|none] nome, argumentos extras do simulador
+  local caps="nack,fec"
+  if [ "$1" = "--caps" ]; then caps="$2"; shift 2; fi
   local name="$1"; shift
   "$PY" "$ROOT/scripts-python/bsp_source_sim.py" --token "$TOKEN" --port "$PORT" --feedback-port "$FB" \
     --width 640 --height 360 --fps 30 --bitrate-kbps 1500 --audio-bitrate-kbps 64 "$@" >"$OUT/sim_$name.log" 2>&1 &
@@ -39,8 +43,8 @@ except Exception:
 PYEOF
     sleep 0.5
   done
-  echo "=== cenario: $name ($*)"
-  "$OUT/bsp_core_client" 127.0.0.1 "$PORT" "$TOKEN" "$SECS" | tee "$OUT/client_$name.log"
+  echo "=== cenario: $name ($*) caps=$caps"
+  "$OUT/bsp_core_client" 127.0.0.1 "$PORT" "$TOKEN" "$SECS" "$caps" | tee "$OUT/client_$name.log"
   [ "${PIPESTATUS[0]}" = 0 ] || fail=1
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   sleep 1
@@ -55,7 +59,29 @@ else
   echo "FALHA: preset Low deveria ficar abaixo de 80 ms, ficou em '${atraso:-?}' ms"; fail=1
 fi
 run sem_aead --no-aead
-run perda_e_reordenacao --loss 3 --reorder 5 --jitter 15 --seed 7 --bitrate-kbps 800
+# ---- 3% de perda (com reordenacao e jitter): mesma semente, receptor com e sem recuperacao (Fase 2)
+PERDA="--loss 3 --reorder 5 --jitter 15 --seed 7 --bitrate-kbps 800"
+run --caps none perda3_sem_recuperacao $PERDA
+run --caps nack perda3_so_nack $PERDA
+run --caps fec perda3_so_fec $PERDA
+run perda_e_reordenacao $PERDA
 run duplicados --duplicate 5 --jitter 10 --seed 3 --rtcp-sr
+campo() { grep -o "$2=[0-9.]*" "$OUT/client_$1.log" | head -n 1 | cut -d= -f2; }
+esperados=$((SECS * 30))
+echo "=== 3% de perda: quadros entregues de ~$esperados (30 fps x ${SECS} s)"
+printf "%-24s %8s %6s %12s %5s %8s %8s\n" cenario quadros "%" maior_buraco plis nack_rec fec_rec
+for c in perda3_sem_recuperacao perda3_so_nack perda3_so_fec perda_e_reordenacao; do
+  q=$(campo "$c" quadros); q=${q:-0}
+  printf "%-24s %8s %5s%% %10sms %5s %8s %8s\n" "$c" "$q" "$((q * 100 / esperados))" \
+    "$(campo "$c" maior_intervalo)" "$(campo "$c" plis)" "$(campo "$c" nack_recuperados)" "$(campo "$c" fec_recuperados)"
+done
+# Com NACK + FEC, a perda de 3% nao pode derrubar a entrega como na Fase 1 (~25%): exige 80% dos quadros
+# (5 sementes em 2026-12-07: 90% a 99%; o piso tem folga para a variacao de tempo do simulador em Python).
+q=$(campo perda_e_reordenacao quadros)
+if [ -n "$q" ] && [ $((q * 100)) -ge $((esperados * 80)) ]; then
+  echo "NACK + FEC com 3% de perda: $q de ~$esperados quadros OK"
+else
+  echo "FALHA: NACK + FEC com 3% de perda entregou '${q:-?}' de ~$esperados quadros (minimo 80%)"; fail=1
+fi
 if [ "$fail" = 0 ]; then echo "TODOS OS CENARIOS OK"; else echo "HOUVE FALHAS (veja $OUT/sim_*.log)"; fi
 exit $fail

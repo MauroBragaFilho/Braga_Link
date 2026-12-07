@@ -15,6 +15,7 @@
 #include "bsp_feedback.hpp"
 #include "bsp_jitter.hpp"
 #include "bsp_proto.hpp"
+#include "bsp_recovery.hpp"
 #include "bsp_rtp.hpp"
 
 namespace bdsm::bsp {
@@ -49,6 +50,10 @@ struct PipelineStats {
 	uint64_t audio_aus = 0;
 	uint64_t auth_failures = 0, replays = 0, malformed = 0, unknown_ssrc = 0;
 	uint64_t plis = 0;
+	// Fase 2: recuperacao de perda
+	bool nack = false, fec = false;         // negociados no WELCOME
+	uint64_t nack_packets = 0, nack_messages = 0, nack_recovered = 0;
+	uint64_t fec_packets = 0, fec_recovered = 0, fec_unrecoverable = 0;
 	uint32_t kbps = 0;
 	uint32_t fps = 0;
 	double jitter_ms = 0;
@@ -71,6 +76,8 @@ public:
 	// Novo formato (FORMAT da fonte): reinicia os fluxos mantendo a chave de sessao.
 	void reconfigure(const Welcome &w);
 	void set_preset(LatencyPreset p) { delay_.set_preset(p); }
+	// RTT suavizado do HEARTBEAT (ms); <= 0 = ainda sem medida. Usado pela politica de NACK.
+	void set_rtt_ms(double ms) { rtt_ms_ = ms; }
 
 	// Um datagrama UDP de midia recebido em `now_ns`.
 	void on_datagram(const uint8_t *d, size_t n, int64_t now_ns);
@@ -89,6 +96,8 @@ public:
 	bool take_pli_request(int64_t now_ns);
 	// REPORT de 250 ms: true quando e hora de enviar `out`.
 	bool take_report(int64_t now_ns, FbReport &out);
+	// NACKs a enviar agora (secao 6.2 e 0.2 item 4); nada se a fonte nao negociou NACK.
+	void take_nacks(int64_t now_ns, std::vector<FbNack> &out);
 
 	// Ultimo instante em que chegou um datagrama valido de midia (-1 = nunca).
 	int64_t last_media_ns() const { return last_media_ns_; }
@@ -98,6 +107,9 @@ public:
 private:
 	struct Stream;
 	void handle_rtcp(const uint8_t *d, size_t n);
+	void handle_fec(const uint8_t *d, size_t n, int64_t now_ns);
+	// Poe no buffer de reordenacao um pacote de video reconstruido pelo FEC.
+	void push_recovered(std::vector<FecSource> &rec, int64_t now_ns);
 	void pump(int64_t now_ns);
 	int64_t reorder_wait_ns() const;
 	static int64_t sane_playout(int64_t computed, int64_t arrival_ns, int64_t now_ns, int64_t delay_ns);
@@ -116,7 +128,7 @@ private:
 	bool audio_opus_ = false;
 	int audio_frame_len_ = 1024;
 
-	std::unique_ptr<RtpDecryptor> dec_v_, dec_a_;
+	std::unique_ptr<RtpDecryptor> dec_v_, dec_a_, dec_f_;
 	ReorderBuffer reo_v_, reo_a_;
 	std::unique_ptr<VideoDepacketizer> dep_v_;
 	AacDepacketizer dep_aac_;
@@ -128,7 +140,19 @@ private:
 	FrameScheduler<TimedAudio> sch_a_;
 
 	BitrateMeter rate_, fps_;
-	IntervalLoss loss_v_, loss_a_;
+	IntervalLoss loss_v_, loss_a_; // perda ANTES da recuperacao (0.2 item 6)
+
+	// Fase 2
+	bool nack_enabled_ = false, fec_enabled_ = false;
+	uint32_t fec_ssrc_ = 0;
+	FecDecoder fec_;
+	NackGenerator nack_v_, nack_a_;
+	NackBudget nack_budget_;
+	DelayGradient grad_;
+	double rtt_ms_ = 0;
+	uint64_t accepted_v_ = 0, accepted_a_ = 0;   // pacotes aceitos no buffer (originais + recuperados)
+	uint64_t recovered_v_ = 0, recovered_a_ = 0; // recuperados por NACK ou FEC
+	uint64_t lost_carry_v_ = 0, lost_carry_a_ = 0; // perdas dos buffers anteriores (FORMAT recria os buffers)
 	bool have_last_vts_ = false;
 	uint32_t last_vts_ = 0;
 

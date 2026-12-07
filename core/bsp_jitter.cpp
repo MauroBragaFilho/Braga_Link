@@ -10,6 +10,7 @@ void ReorderBuffer::reset()
 	ext_ = SeqExtender();
 	started_ = false;
 	next_ = 0;
+	last_index_ = -1;
 	buf_.clear();
 }
 
@@ -53,8 +54,27 @@ ReorderBuffer::Insert ReorderBuffer::push(BufferedPacket &&p)
 		return Insert::Duplicate;
 	}
 	p.index = idx;
+	last_index_ = idx;
 	buf_.emplace(idx, std::move(p));
 	return reset_now ? Insert::Reset : Insert::Ok;
+}
+
+void ReorderBuffer::missing(int64_t max_wait_ns, std::vector<MissingPacket> &out, size_t max_out) const
+{
+	if (!started_ || buf_.empty())
+		return;
+	int64_t expect = next_;
+	int64_t give_up = 0; // uma lacuna so e examinada depois de resolvida a anterior
+	for (const auto &kv : buf_) {
+		if (out.size() >= max_out)
+			break;
+		if (kv.first > expect) {
+			give_up = std::max(give_up, kv.second.arrival_ns + max_wait_ns);
+			for (int64_t i = expect; i < kv.first && out.size() < max_out; ++i)
+				out.push_back({i, give_up});
+		}
+		expect = kv.first + 1;
+	}
 }
 
 void ReorderBuffer::pop_ready(int64_t now_ns, int64_t max_wait_ns, std::vector<BufferedPacket> &out)

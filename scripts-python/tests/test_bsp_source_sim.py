@@ -533,9 +533,75 @@ class TestSessaoReal(unittest.TestCase):
         self.assertNotEqual(v["ssrc"], a["ssrc"])
         self.assertEqual((a["codec"], a["rate"], a["channels"], a["pt"]), ("aac", 48000, 2, 97))
         self.assertEqual(base64.b64decode(a["config"]), bytes([0x11, 0x90]))
-        self.assertEqual((n["mtu"], n["latencyMs"], n["fecK"], n["nack"], n["aead"]), (1200, 80, 0, False, True))
+        # Fase 2: o HELLO do teste declara caps.nack/fec, entao a fonte negocia NACK e FEC (K=10, PT 98)
+        self.assertEqual((n["mtu"], n["latencyMs"], n["fecK"], n["nack"], n["aead"]), (1200, 40, 10, True, True))
+        self.assertEqual(n["fecPt"], 98)
+        self.assertNotIn(n["fecSsrc"], (v["ssrc"], a["ssrc"]))
         self.assertEqual(n["feedbackPort"], self.server.feedback_port)
         self.assertEqual(w["keyframeIntervalMs"], 60000)
+
+    def test_sem_caps_de_recuperacao_nao_negocia_nack_nem_fec(self):
+        c = self.client()
+        c.hello(extra={"caps": {"video": ["h264"], "audio": ["aac"], "aead": True}})
+        n = c.expect("WELCOME")["net"]
+        self.assertEqual((n["nack"], n["fecK"]), (False, 0))
+        self.assertNotIn("fecSsrc", n)
+
+    def _feedback(self, sock, ftype, body):
+        sock.sendto(b"BF" + bytes([2, ftype]) + struct.pack("<H", len(body)) + body,
+                    ("127.0.0.1", self.server.feedback_port))
+
+    def test_nack_reenvia_o_mesmo_datagrama_cifrado(self):
+        c, u, w = self.start_stream()
+        vssrc = w["video"]["ssrc"]
+        last = None
+        t_end = time.monotonic() + 0.8                  # acumula bytes enviados (teto de 15%)
+        while time.monotonic() < t_end:
+            data, _ = u.recvfrom(2048)
+            if struct.unpack_from("!I", data, 8)[0] == vssrc:
+                last = data
+        self.assertIsNotNone(last)
+        seq = struct.unpack_from("!H", last, 2)[0]
+        self._feedback(u, 2, struct.pack("<IHH", vssrc, seq, 0))
+        t_end = time.monotonic() + 1.0
+        again = False
+        while time.monotonic() < t_end and not again:
+            try:
+                data, _ = u.recvfrom(2048)
+            except socket.timeout:
+                break
+            again = data == last                        # mesmo seq, mesmo ciphertext e mesma tag
+        self.assertTrue(again, "retransmissao do seq %d nao chegou" % seq)
+        # seq fora do anel (250 ms): ignorado em silencio
+        self._feedback(u, 2, struct.pack("<IHH", vssrc, (seq + 30000) & 0xFFFF, 0))
+
+    def test_fec_liga_pelo_report_e_a_paridade_confere(self):
+        c, u, w = self.start_stream()
+        dec = self.decrypt_fn(c, w)
+        vssrc, fssrc = w["video"]["ssrc"], w["net"]["fecSsrc"]
+        # REPORT com 10/255 de perda de video: liga a FEC desta sessao
+        self._feedback(u, 1, struct.pack("<IHBHhHHB", 0, 0, 10, 5, 0, 40, 100, 0))
+        video = {}
+        groups = []
+        t_end = time.monotonic() + 1.5
+        while time.monotonic() < t_end:
+            try:
+                data, _ = u.recvfrom(2048)
+            except socket.timeout:
+                break
+            (marker, pt, seq, ts, ssrc), pl = dec(data)
+            if ssrc == vssrc:
+                video[seq] = (seq, ts, marker, pl)
+            elif ssrc == fssrc:
+                self.assertEqual((pt, marker), (98, 0))
+                base, k = struct.unpack_from("!HB", pl, 0)
+                group = [video.get((base + i) & 0xFFFF) for i in range(k)]
+                self.assertNotIn(None, group, "FEC chegou antes do grupo (loopback sem perda)")
+                self.assertEqual(pl, bsp.build_fec_payload(group))
+                self.assertEqual(ts, group[-1][1])                # ts do ultimo protegido
+                self.assertTrue(k == 10 or group[-1][2] == 1)     # fecha em K ou no fim do quadro
+                groups.append(k)
+        self.assertGreater(len(groups), 3)
 
     def test_aead_so_se_o_receptor_declara(self):
         c = self.client()

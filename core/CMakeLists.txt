@@ -18,6 +18,8 @@ add_library(
   bsp_pipeline.hpp
   bsp_proto.cpp
   bsp_proto.hpp
+  bsp_recovery.cpp
+  bsp_recovery.hpp
   bsp_rtp.cpp
   bsp_rtp.hpp
   bsp_session.cpp

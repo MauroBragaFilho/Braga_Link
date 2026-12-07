@@ -292,8 +292,8 @@ void BspSession::sendHello()
 	h.udp_port = udp_port_;
 	h.caps.video = {"h264", "hevc"};
 	h.caps.audio = {"aac", "opus"};
-	h.caps.nack = false; // Fase 1: sem retransmissao nem FEC no receptor
-	h.caps.fec = false;
+	h.caps.nack = true; // Fase 2: NACK por prazo e FEC XOR (PT 98) no receptor
+	h.caps.fec = true;
 	h.caps.aead = true;
 	h.proof = hello_proof(*crypto_, kt_, nonce_r_);
 	if (!sendLine(build_hello(h)))
@@ -349,6 +349,8 @@ void BspSession::handle(const ControlMessage &m)
 		return;
 	case MsgType::HeartbeatAck:
 		hb_.on_ack(m.heartbeat.id, now);
+		if (worker_ && hb_.has_rtt())
+			worker_->setRtt(hb_.srtt_ms());
 		return;
 	case MsgType::Bye:
 		exec(sm_.on_bye(now));

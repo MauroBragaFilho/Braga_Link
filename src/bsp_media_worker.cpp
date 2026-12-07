@@ -107,7 +107,8 @@ struct BspMediaWorker::Run {
 	bool aead = false;
 	int video_fail_streak = 0;
 	int width = 0, height = 0;
-	uint64_t audio_frames = 0, plis = 0;
+	uint64_t audio_frames = 0, plis = 0, nacks = 0;
+	std::vector<FbNack> nack_out;
 	std::string video_error, audio_error;
 	int64_t last_publish_ns = 0;
 
@@ -283,9 +284,17 @@ void BspMediaWorker::run()
 			});
 		}
 
-		// ---- retorno: PLI e REPORT
+		// ---- retorno: NACK, PLI e REPORT
 		now = steady_ns();
 		if (r.feedback_port > 0 && !r.source.isNull()) {
+			r.pl->set_rtt_ms(rtt_ms_.load());
+			r.nack_out.clear();
+			r.pl->take_nacks(now, r.nack_out);
+			for (const auto &nk : r.nack_out) {
+				Bytes p = build_feedback_nack(nk);
+				sock.writeDatagram((const char *)p.data(), (qint64)p.size(), r.source, (quint16)r.feedback_port);
+				++r.nacks;
+			}
 			if (r.pl->take_pli_request(now)) {
 				Bytes p = build_feedback_pli(r.pl->video_ssrc());
 				sock.writeDatagram((const char *)p.data(), (qint64)p.size(), r.source, (quint16)r.feedback_port);
@@ -314,6 +323,7 @@ void BspMediaWorker::run()
 			s.video_error = r.video_error.empty() ? (r.vdec.is_open() ? std::string() : r.vdec.error()) : r.video_error;
 			s.audio_error = r.audio_error;
 			s.plis_sent = r.plis;
+			s.nacks_sent = r.nacks;
 			publish(s);
 			r.last_publish_ns = now;
 		}

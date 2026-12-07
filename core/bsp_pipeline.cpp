@@ -54,8 +54,21 @@ void ReceiverPipeline::setup_streams()
 		if (ai.ok)
 			audio_frame_len_ = ai.frame_length;
 	}
-	reo_v_ = ReorderBuffer(64);
+	nack_enabled_ = cfg_.welcome.net.nack;
+	fec_enabled_ = cfg_.welcome.net.fec_k > 0 && cfg_.welcome.net.fec_ssrc != 0;
+	fec_ssrc_ = fec_enabled_ ? cfg_.welcome.net.fec_ssrc : 0;
+	// Com NACK quem limita a espera por uma lacuna e o tempo (reorder_wait_ns), nao a contagem: a 10-25 Mbps
+	// 64 pacotes passam antes de a retransmissao chegar (0.2 item 4).
+	lost_carry_v_ += reo_v_.stats().lost; // os totais do REPORT nao podem voltar para tras
+	lost_carry_a_ += reo_a_.stats().lost;
+	reo_v_ = ReorderBuffer(nack_enabled_ ? 512 : 64);
 	reo_a_ = ReorderBuffer(64);
+	fec_.reset();
+	nack_v_.reset();
+	nack_a_.reset();
+	nack_v_.set_ssrc(video_ssrc_);
+	nack_a_.set_ssrc(audio_ssrc_);
+	grad_.reset();
 	dep_v_ = std::make_unique<VideoDepacketizer>(nal_codec_);
 	dep_v_->set_param_sets(w.video.vps, w.video.sps, w.video.pps);
 	dep_aac_ = AacDepacketizer(audio_frame_len_);
@@ -72,6 +85,7 @@ void ReceiverPipeline::setup_streams()
 	if (aead_) {
 		dec_v_ = std::make_unique<RtpDecryptor>(gcm_.get(), keys_.salt32, video_ssrc_);
 		dec_a_ = has_audio_ ? std::make_unique<RtpDecryptor>(gcm_.get(), keys_.salt32, audio_ssrc_) : nullptr;
+		dec_f_ = fec_enabled_ ? std::make_unique<RtpDecryptor>(gcm_.get(), keys_.salt32, fec_ssrc_) : nullptr;
 	}
 }
 
@@ -104,6 +118,10 @@ void ReceiverPipeline::on_datagram(const uint8_t *d, size_t n, int64_t now_ns)
 	uint32_t ssrc = ((uint32_t)d[8] << 24) | ((uint32_t)d[9] << 16) | ((uint32_t)d[10] << 8) | d[11];
 	bool is_video = ssrc == video_ssrc_;
 	bool is_audio = has_audio_ && ssrc == audio_ssrc_;
+	if (!is_video && !is_audio && fec_enabled_ && ssrc == fec_ssrc_) {
+		handle_fec(d, n, now_ns);
+		return;
+	}
 	if (!is_video && !is_audio) {
 		++st_.unknown_ssrc;
 		return;
@@ -144,18 +162,92 @@ void ReceiverPipeline::on_datagram(const uint8_t *d, size_t n, int64_t now_ns)
 		++st_.video_packets;
 		if (first_video_ns_ < 0)
 			first_video_ns_ = now_ns;
-		if (!have_last_vts_ || h.ts != last_vts_) { // jitter por quadro (o pacing dentro do quadro nao conta)
+		// jitter e tendencia por quadro NOVO: o pacing dentro do quadro nao conta, e um pacote de quadro
+		// antigo (retransmissao, reordenacao) nao e chegada de quadro
+		if (!have_last_vts_ || (int32_t)(h.ts - last_vts_) > 0) {
 			jit_v_.on_packet(h.ts, now_ns);
 			have_last_vts_ = true;
 			last_vts_ = h.ts;
 		}
+		grad_.on_packet(h.ts, now_ns);
 		sync_.observe(StreamKind::Video, h.ts, now_ns);
-		reo_v_.push(std::move(bp));
+		std::vector<FecSource> rec;
+		if (fec_enabled_)
+			fec_.on_media(h.seq, h.ts, h.marker, bp.payload.data(), bp.payload.size(), rec);
+		ReorderBuffer::Insert ins = reo_v_.push(std::move(bp));
+		if (ins == ReorderBuffer::Insert::Ok || ins == ReorderBuffer::Insert::Reset) {
+			++accepted_v_;
+			if (nack_v_.on_arrival(reo_v_.last_index()))
+				++recovered_v_;
+		}
+		if (!rec.empty())
+			push_recovered(rec, now_ns);
 	} else {
 		++st_.audio_packets;
 		jit_a_.on_packet(h.ts, now_ns);
 		sync_.observe(StreamKind::Audio, h.ts, now_ns);
-		reo_a_.push(std::move(bp));
+		ReorderBuffer::Insert ins = reo_a_.push(std::move(bp));
+		if (ins == ReorderBuffer::Insert::Ok || ins == ReorderBuffer::Insert::Reset) {
+			++accepted_a_;
+			if (nack_a_.on_arrival(reo_a_.last_index()))
+				++recovered_a_;
+		}
+	}
+}
+
+void ReceiverPipeline::handle_fec(const uint8_t *d, size_t n, int64_t now_ns)
+{
+	Bytes payload;
+	RtpHeader h;
+	if (aead_) {
+		DecryptResult r = dec_f_->decrypt(d, n, payload, h);
+		if (r == DecryptResult::AuthFail) {
+			++st_.auth_failures;
+			return;
+		}
+		if (r == DecryptResult::Replay) {
+			++st_.replays;
+			return;
+		}
+		if (r != DecryptResult::Ok) {
+			++st_.malformed;
+			return;
+		}
+	} else {
+		if (!parse_rtp(d, n, h)) {
+			++st_.malformed;
+			return;
+		}
+		payload.assign(d + h.payload_off, d + h.payload_off + h.payload_len);
+	}
+	if (h.pt != (uint8_t)cfg_.welcome.net.fec_pt) {
+		++st_.malformed;
+		return;
+	}
+	st_.bytes += n;
+	rate_.add(n, now_ns);
+	last_media_ns_ = now_ns;
+	std::vector<FecSource> rec;
+	fec_.on_fec(payload.data(), payload.size(), rec);
+	if (!rec.empty())
+		push_recovered(rec, now_ns);
+}
+
+void ReceiverPipeline::push_recovered(std::vector<FecSource> &rec, int64_t now_ns)
+{
+	for (auto &r : rec) {
+		BufferedPacket bp;
+		bp.seq = r.seq;
+		bp.ts = r.ts;
+		bp.marker = r.marker;
+		bp.payload = std::move(r.payload);
+		bp.arrival_ns = now_ns;
+		ReorderBuffer::Insert ins = reo_v_.push(std::move(bp));
+		if (ins == ReorderBuffer::Insert::Ok || ins == ReorderBuffer::Insert::Reset) {
+			++accepted_v_;
+			++recovered_v_;
+			nack_v_.forget(reo_v_.last_index());
+		}
 	}
 }
 
@@ -276,14 +368,15 @@ bool ReceiverPipeline::take_report(int64_t now_ns, FbReport &out)
 	if (last_report_ns_ >= 0 && now_ns - last_report_ns_ < kReportIntervalNs)
 		return false;
 	last_report_ns_ = now_ns;
-	loss_v_.add(reo_v_.stats().received, reo_v_.stats().lost);
-	loss_a_.add(reo_a_.stats().received, reo_a_.stats().lost);
+	// perda ANTES da recuperacao: perdidos de vez + recuperados por NACK/FEC (0.2 item 6)
+	loss_v_.add(accepted_v_ - recovered_v_, lost_carry_v_ + reo_v_.stats().lost + recovered_v_);
+	loss_a_.add(accepted_a_ - recovered_a_, lost_carry_a_ + reo_a_.stats().lost + recovered_a_);
 	out = FbReport();
 	out.ts_ms = (uint32_t)(now_ns / kNsPerMs);
 	out.highest_seq_v = reo_v_.highest_seq();
 	out.loss_frac_v = loss_v_.take();
 	out.jitter_ms = (uint16_t)std::min(65535.0, jit_v_.jitter_ms());
-	out.delay_grad_us = 0; // tendencia de atraso: Fase 2
+	out.delay_grad_us = grad_.take();
 	double queued = sch_v_.last_due_ns() >= 0 ? (double)(sch_v_.last_due_ns() - now_ns) / 1e6 : 0.0;
 	out.buffer_ms = (uint16_t)std::clamp(queued, 0.0, 65535.0);
 	out.recv_kbps = (uint16_t)std::min<uint32_t>(rate_.kbps(now_ns), 65535);
@@ -312,7 +405,32 @@ PipelineStats ReceiverPipeline::stats(int64_t now_ns)
 	uint64_t tot = reo_v_.stats().received + reo_v_.stats().lost;
 	s.loss_pct = tot ? 100.0 * (double)reo_v_.stats().lost / (double)tot : 0.0;
 	s.shared_clock = sync_.shared_domain();
+	s.nack = nack_enabled_;
+	s.fec = fec_enabled_;
+	s.nack_packets = nack_v_.stats().packets + nack_a_.stats().packets;
+	s.nack_messages = nack_v_.stats().messages + nack_a_.stats().messages;
+	s.nack_recovered = nack_v_.stats().recovered + nack_a_.stats().recovered;
+	s.fec_packets = fec_.stats().fec_packets;
+	s.fec_recovered = fec_.stats().recovered;
+	s.fec_unrecoverable = fec_.stats().unrecoverable;
 	return s;
+}
+
+void ReceiverPipeline::take_nacks(int64_t now_ns, std::vector<FbNack> &out)
+{
+	if (!nack_enabled_)
+		return;
+	const int64_t wait = reorder_wait_ns();
+	std::vector<MissingPacket> miss;
+	nack_v_.forget_before(reo_v_.next_index());
+	reo_v_.missing(wait, miss);
+	nack_v_.take(miss, rtt_ms_, now_ns, nack_budget_, out);
+	if (has_audio_) {
+		miss.clear();
+		nack_a_.forget_before(reo_a_.next_index());
+		reo_a_.missing(wait, miss);
+		nack_a_.take(miss, rtt_ms_, now_ns, nack_budget_, out);
+	}
 }
 
 } // namespace bdsm::bsp

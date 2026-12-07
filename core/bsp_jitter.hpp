@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "bsp_crypto.hpp" // Bytes
+#include "bsp_recovery.hpp" // MissingPacket
 #include "bsp_rtp.hpp"
 
 namespace bdsm::bsp {
@@ -49,6 +50,14 @@ public:
 	void pop_ready(int64_t now_ns, int64_t max_wait_ns, std::vector<BufferedPacket> &out);
 	// Quando o proximo pacote retido vence a espera (para o chamador dormir ate la); -1 se nada retido.
 	int64_t next_deadline_ns(int64_t max_wait_ns) const;
+	// Pacotes faltando entre o proximo a entregar e o maior recebido, com o instante em que cada lacuna
+	// sera dada como perdida (chegada do 1o pacote depois dela + `max_wait_ns`; nunca antes da lacuna
+	// anterior). Para a politica de NACK. No maximo `max_out` itens, em ordem crescente.
+	void missing(int64_t max_wait_ns, std::vector<MissingPacket> &out, size_t max_out = 512) const;
+	// Indice estendido do proximo pacote a entregar (os anteriores ja sairam ou foram dados como perdidos).
+	int64_t next_index() const { return next_; }
+	// Indice estendido do ultimo pacote aceito por push() (Ok/Reset).
+	int64_t last_index() const { return last_index_; }
 	size_t pending() const { return buf_.size(); }
 	uint16_t highest_seq() const { return ext_.highest_seq(); }
 	const ReorderStats &stats() const { return stats_; }
@@ -59,6 +68,7 @@ private:
 	SeqExtender ext_;
 	bool started_ = false;
 	int64_t next_ = 0;
+	int64_t last_index_ = -1;
 	std::map<int64_t, BufferedPacket> buf_;
 	ReorderStats stats_;
 };

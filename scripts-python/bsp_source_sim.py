@@ -7,7 +7,8 @@ mais o ffmpeg (executavel externo) para gerar a midia de teste.
 O que faz: escuta no TCP (controle, porta 7070), autentica o receptor (prova HMAC),
 responde WELCOME, espera READY e passa a enviar video H.264 + audio AAC em RTP/UDP
 (com AES-128-GCM opcional, implementado aqui em Python puro), ouve o retorno UDP
-(REPORT/NACK/PLI) e, opcionalmente, anuncia-se por mDNS (`_bsp._tcp.local`).
+(REPORT/NACK/PLI) e, opcionalmente, anuncia-se por mDNS (`_bsp._tcp.local`). Fase 2: atende NACK
+(anel de retransmissao de 250 ms, teto de 15%) e gera FEC XOR (PT 98) sob demanda, como o app.
 
 EXEMPLOS
   # servidor + mDNS, com token de teste (o receptor usa o mesmo token)
@@ -63,7 +64,15 @@ DECISOES DE PROJETO (o receptor C++ segue exatamente estas; onde a spec e ambigu
     pacotes de um quadro espalhados em 1/3 do intervalo do quadro.
  7. Midia gerada por ffmpeg uma vez (testsrc2 -> libx264 ultrafast/zerolatency, sem B-frames,
     repeat-headers; sine 440 Hz -> AAC-LC 48 kHz estereo) e reproduzida em loop.
- 8. Falhas: --loss, --burst-loss, --reorder, --jitter, --duplicate, --seed.
+ 8. Falhas: --loss, --burst-loss, --reorder, --jitter, --duplicate, --seed. Valem para todo datagrama
+    de midia, inclusive retransmissoes e FEC.
+ 8b. Fase 2 (secao 0.2 da especificacao do app): HELLO.caps.nack/fec -> WELCOME.net.nack e fecK=10
+    (+ fecSsrc, comum a todas as sessoes, e fecPt=98). NACK: reenvia o datagrama JA CIFRADO guardado
+    no anel (250 ms), ate 15% dos bytes enviados a sessao no ultimo 1 s; se o teto barrar NACKs por
+    mais de 500 ms, forca um IDR (limite do PLI). FEC: um pacote de paridade XOR (SSRC/seq proprios,
+    mesmo AEAD, ts do ultimo protegido, M=0) logo apos cada grupo de K=10 pacotes de video ou ao fim
+    do quadro; liga com lossFracV >= 3/255 no REPORT e desliga apos 10 s com <= 1/255 (--fec auto).
+    `--no-nack` e `--fec off` desligam do lado da fonte.
  9. mDNS (--mdns): responde PTR/SRV/TXT/A para `_bsp._tcp.local` em 224.0.0.251:5353.
 10. AES-GCM/GHASH/AES-128 em Python puro; validado por --selftest (vetores NIST/McGrew-Viega
     1-4, RFC 4231, RFC 5869 1 e 3; conferidos com o crypto do Node).
@@ -91,6 +100,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import hashlib
 import heapq
 import hmac
@@ -124,6 +134,14 @@ HEARTBEAT_TIMEOUT_S = 5.0
 META_PERIOD_S = 5.0
 READY_TIMEOUT_S = 10.0
 PLI_MIN_INTERVAL_S = 0.5
+FEC_PT = 98                   # Fase 2: paridade XOR
+FEC_K = 10
+FEC_ON_LOSS = 3               # lossFracV (x/255) que liga a FEC
+FEC_OFF_LOSS = 1              # ... e abaixo do qual, por FEC_OFF_AFTER_S, desliga
+FEC_OFF_AFTER_S = 10.0
+NACK_RING_S = 0.25            # janela de retransmissao
+NACK_CAP = 0.15               # retransmissoes <= 15% dos bytes enviados no ultimo 1 s
+NACK_BLOCK_IDR_S = 0.5        # teto barrando NACK por mais que isso: pede IDR
 RATE_LIMIT_MSGS = 20          # mensagens por segundo, por conexao
 AUDIO_RATE = 48000
 AUDIO_FRAME = 1024
@@ -438,6 +456,10 @@ def run_selftest(verbose: bool = True) -> bool:
         check(nome, hmac.new(key, data, hashlib.sha256).hexdigest() == esperado)
     for nome, ikm, salt, info, ln, esperado in _HKDF_VECTORS:
         check(nome, hkdf_sha256(ikm, salt, info, ln).hex() == esperado)
+    fec = build_fec_payload([(65534, 0x11223344, 1, bytes.fromhex("010203")),
+                             (65535, 0x55667788, 0, bytes.fromhex("0a0b0c0d0e")),
+                             (0, 0x55667788, 1, bytes.fromhex("ff"))])
+    check("FEC XOR: vetor de referencia da especificacao (0.2)", fec.hex() == "fffe0300071122334400f4090f0d0e")
     if verbose:
         print("  AES-GCM em Python puro: ~%.1f Mbit/s (pacotes de 1200 bytes)" % benchmark_gcm_mbps())
         print("Selftest: %s" % ("OK" if not falhas else "FALHOU (%d)" % len(falhas)))
@@ -628,10 +650,29 @@ class RtpStream:
 
 
 class Pkt:
-    __slots__ = ("kind", "seq", "ts", "marker", "au", "data")
+    __slots__ = ("kind", "seq", "ts", "marker", "au", "data", "plain")
 
-    def __init__(self, kind: str, seq: int, ts: int, marker: int, au: int, data: bytes):
+    def __init__(self, kind: str, seq: int, ts: int, marker: int, au: int, data: bytes, plain: bytes = b""):
         self.kind, self.seq, self.ts, self.marker, self.au, self.data = kind, seq, ts, marker, au, data
+        self.plain = plain                 # payload RTP em claro (so para gerar a FEC)
+
+
+def build_fec_payload(group: Sequence[Tuple[int, int, int, bytes]]) -> bytes:
+    """Payload (em claro) do pacote FEC XOR de `group` = [(seq, ts, marker, payload)] com seqs consecutivos.
+    Cabecalho big-endian: baseSeq u16, K u8, lengthRecovery u16, tsRecovery u32, mRecovery u8; depois a
+    paridade (XOR dos payloads completados com zeros ate o maior)."""
+    if not 1 <= len(group) <= 16:
+        raise ValueError("grupo FEC com %d pacotes (1..16)" % len(group))
+    maxlen = max(len(g[3]) for g in group)
+    par = bytearray(maxlen)
+    len_x = ts_x = m_x = 0
+    for _seq, ts, marker, payload in group:
+        len_x ^= len(payload)
+        ts_x ^= ts & MASK32
+        m_x ^= 1 if marker else 0
+        for i, b in enumerate(payload):
+            par[i] ^= b
+    return struct.pack("!HBHIB", group[0][0] & 0xFFFF, len(group), len_x & 0xFFFF, ts_x, m_x) + bytes(par)
 
 
 def rtp_header(marker: int, pt: int, seq: int, ts: int, ssrc: int) -> bytes:
@@ -679,6 +720,7 @@ class Engine:
         self.vs, self.as_ = vstream, astream
         self.voff, self.abase = voff & MASK32, abase & MASK32
         self.gcm, self.salt32 = gcm, salt32
+        self.fs: Optional[RtpStream] = None   # fluxo FEC (Fase 2), se negociado
         self.gop_pos = 0
         self.force_idr = False
         self.paused = False
@@ -708,7 +750,13 @@ class Engine:
             body = payload
         st.packets += 1
         st.octets += len(payload)
-        return Pkt(kind, seq, ts, marker, au, hdr + body)
+        return Pkt(kind, seq, ts, marker, au, hdr + body, payload)
+
+    def fec_packet(self, group: Sequence[Pkt]) -> Pkt:
+        """Pacote FEC (SSRC/seq proprios, PT 98, mesmo AEAD) do grupo de pacotes de video `group`."""
+        assert self.fs is not None
+        payload = build_fec_payload([(p.seq, p.ts, p.marker, p.plain) for p in group])
+        return self._build(self.fs, "f", group[-1].ts, 0, payload, group[-1].au)
 
     def video_frame(self, index: int) -> List[Pkt]:
         """Pacotes do quadro `index` (timestamp = round(index/fps*90000))."""
@@ -870,7 +918,7 @@ class Impairer:
 
     def process(self, pkt: Pkt, t: float) -> List[Tuple[float, Pkt]]:
         rng = self.rng
-        if self.loss_target == "all" or pkt.kind == "v":
+        if self.loss_target == "all" or pkt.kind in ("v", "f"):
             if self._burst_left > 0:
                 self._burst_left -= 1
                 self.dropped.append(pkt)
@@ -948,13 +996,17 @@ def audio_fields(aclip: AudioClip, assrc: int) -> dict:
 
 def build_welcome(device_name: str, params: SessionParams, vclip: VideoClip, aclip: AudioClip,
                   latency_ms: int, feedback_port: int, aead: bool, keyframe_ms: int,
-                  source_proof: Optional[bytes] = None) -> dict:
+                  source_proof: Optional[bytes] = None, nack: bool = False, fec_k: int = 0,
+                  fec_ssrc: int = 0) -> dict:
     w = {"type": "WELCOME", "protocolVersion": 2, "sessionId": params.session_id,
             "deviceName": device_name, "nonce": b64(params.nonce_s),
             "video": video_fields(vclip, params.vssrc), "audio": audio_fields(aclip, params.assrc),
-            "net": {"mtu": 1200, "latencyMs": latency_ms, "fecK": 0, "nack": False,
+            "net": {"mtu": 1200, "latencyMs": latency_ms, "fecK": fec_k, "nack": nack,
                     "feedbackPort": feedback_port, "aead": aead},
             "keyframeIntervalMs": keyframe_ms}
+    if fec_k > 0:
+        w["net"]["fecSsrc"] = fec_ssrc & MASK32
+        w["net"]["fecPt"] = FEC_PT
     if source_proof:
         w["auth"] = {"proof": b64(source_proof)}
     return w
@@ -1502,10 +1554,26 @@ class MediaThread(threading.Thread):
     """Envia a midia em tempo real: um quadro de video e de audio por tick, pacotes
     espalhados em 1/3 do intervalo do quadro (pacing), com injecao de falhas opcional."""
 
-    def __init__(self, engine: Engine, dest: Tuple[str, int], args: argparse.Namespace, label: str):
+    def __init__(self, engine: Engine, dest: Tuple[str, int], args: argparse.Namespace, label: str,
+                 nack: bool = False, fec_k: int = 0, on_idr_request: Optional[Callable[[str], None]] = None):
         super().__init__(name="media-" + label, daemon=True)
         self.engine, self.dest, self.args = engine, dest, args
         self.stop_ev = threading.Event()
+        self.wake_ev = threading.Event()
+        # ---- Fase 2
+        self.nack, self.fec_k = nack, fec_k
+        self.fec_active = fec_k > 0 and args.fec == "on"
+        self.on_idr_request = on_idr_request
+        self.nack_queue: "collections.deque[Tuple[int, List[int]]]" = collections.deque()
+        self.ring: Dict[Tuple[int, int], Tuple[float, Pkt]] = {}
+        self.ring_order: "collections.deque[Tuple[float, Tuple[int, int]]]" = collections.deque()
+        self.tx_window: "collections.deque[Tuple[float, int]]" = collections.deque()
+        self.tx_bytes = 0
+        self.rtx_window: "collections.deque[Tuple[float, int]]" = collections.deque()
+        self.rtx_bytes = 0
+        self.cap_blocked_since: Optional[float] = None
+        self.stats = {"nack_pedidos": 0, "retransmitidos": 0, "fora_do_anel": 0, "barrados_teto": 0,
+                      "fec_enviados": 0, "idr_por_teto": 0, "fec_ligou": 0, "fec_desligou": 0}
         self.t0 = time.monotonic()
         self.factor = max(0.05, args.realtime_factor)
         self.sent = 0
@@ -1523,11 +1591,97 @@ class MediaThread(threading.Thread):
         return (time.monotonic() - self.t0) * self.factor
 
     def _send(self, data: bytes) -> None:
+        now = time.monotonic()
+        self.tx_window.append((now, len(data)))
+        self.tx_bytes += len(data)
         try:
             self.sock.sendto(data, self.dest)
             self.sent += 1
         except OSError:
             pass                         # ICMP de porta fechada etc.: o TCP decide a queda
+
+    # ---- Fase 2: NACK (chamado pela thread de retorno; o trabalho e feito na thread de midia)
+    def on_nack(self, ssrc: int, seqs: List[int]) -> None:
+        if self.nack:
+            self.nack_queue.append((ssrc & MASK32, seqs))
+            self.wake_ev.set()
+
+    def set_fec(self, on: bool) -> None:
+        if self.fec_k > 0 and on != self.fec_active:
+            self.fec_active = on
+            self.stats["fec_ligou" if on else "fec_desligou"] += 1
+            log.info("[%s] FEC %s", self.name, "LIGADA" if on else "desligada")
+
+    def _remember(self, pkts: Sequence[Pkt], now: float) -> None:
+        if not self.nack:
+            return
+        for p in pkts:
+            if p.kind in ("v", "a"):
+                ssrc = struct.unpack_from("!I", p.data, 8)[0]
+                key = (ssrc, p.seq)
+                self.ring[key] = (now, p)
+                self.ring_order.append((now, key))
+
+    def _expire(self, now: float) -> None:
+        while self.ring_order and now - self.ring_order[0][0] > NACK_RING_S:
+            t, key = self.ring_order.popleft()
+            ent = self.ring.get(key)
+            if ent is not None and ent[0] == t:
+                del self.ring[key]
+        while self.tx_window and now - self.tx_window[0][0] > 1.0:
+            self.tx_bytes -= self.tx_window.popleft()[1]
+        while self.rtx_window and now - self.rtx_window[0][0] > 1.0:
+            self.rtx_bytes -= self.rtx_window.popleft()[1]
+
+    def _serve_nacks(self, now: float, push: Callable[[float, Pkt], None]) -> None:
+        blocked = served = False
+        while self.nack_queue:
+            ssrc, seqs = self.nack_queue.popleft()
+            for seq in seqs:
+                self.stats["nack_pedidos"] += 1
+                ent = self.ring.get((ssrc, seq))
+                if ent is None:
+                    self.stats["fora_do_anel"] += 1
+                    continue
+                p = ent[1]
+                if self.rtx_bytes + len(p.data) > NACK_CAP * self.tx_bytes:
+                    self.stats["barrados_teto"] += 1
+                    blocked = True
+                    continue
+                self.rtx_window.append((now, len(p.data)))
+                self.rtx_bytes += len(p.data)
+                self.stats["retransmitidos"] += 1
+                served = True
+                for tt, pp in self.imp.process(p, now):
+                    push(tt, pp)
+        if blocked:
+            if self.cap_blocked_since is None:
+                self.cap_blocked_since = now
+            elif now - self.cap_blocked_since > NACK_BLOCK_IDR_S:
+                self.stats["idr_por_teto"] += 1
+                self.cap_blocked_since = now
+                if self.on_idr_request:
+                    self.on_idr_request("teto de 15% de retransmissao barrando NACK")
+        elif served:
+            self.cap_blocked_since = None
+
+    def _with_fec(self, pkts: List[Pkt]) -> List[Pkt]:
+        """Insere um pacote FEC logo apos cada grupo de K pacotes de video ou o fim do quadro."""
+        if not self.fec_active or not pkts or pkts[0].kind != "v":
+            return pkts
+        out: List[Pkt] = []
+        group: List[Pkt] = []
+        for p in pkts:
+            out.append(p)
+            group.append(p)
+            if len(group) >= self.fec_k or p.marker:
+                out.append(self.engine.fec_packet(group))
+                self.stats["fec_enviados"] += 1
+                group = []
+        if group:                                 # quadro sem M (nao deveria acontecer)
+            out.append(self.engine.fec_packet(group))
+            self.stats["fec_enviados"] += 1
+        return out
 
     def run(self) -> None:
         eng, fac = self.engine, self.factor
@@ -1538,9 +1692,16 @@ class MediaThread(threading.Thread):
         heap: List[Tuple[float, int, bytes]] = []
         cnt = itertools.count()
         next_rtcp = t0 + 1.0 / fac
+
+        def push(tt: float, pp: Pkt) -> None:
+            heapq.heappush(heap, (tt, next(cnt), pp.data))
+
         try:
             while not self.stop_ev.is_set():
                 now = time.monotonic()
+                self._expire(now)
+                if self.nack_queue:
+                    self._serve_nacks(now, push)
                 for kind in ("v", "a"):
                     while True:
                         idx = vi if kind == "v" else ai
@@ -1556,6 +1717,8 @@ class MediaThread(threading.Thread):
                         if due > now:
                             break
                         pkts = eng.video_frame(idx) if kind == "v" else eng.audio_frame(idx)
+                        self._remember(pkts, now)
+                        pkts = self._with_fec(pkts)
                         span = iv / fac / 3.0
                         n = len(pkts)
                         for j, p in enumerate(pkts):
@@ -1572,7 +1735,8 @@ class MediaThread(threading.Thread):
                 while heap and heap[0][0] <= now:
                     self._send(heapq.heappop(heap)[2])
                 wake = min(heap[0][0] if heap else 1e18, t0 + vi * vint / fac, t0 + ai * aint / fac)
-                self.stop_ev.wait(min(0.05, max(0.0005, wake - time.monotonic())))
+                self.wake_ev.wait(min(0.05, max(0.0005, wake - time.monotonic())))
+                self.wake_ev.clear()
         finally:
             try:
                 self.sock.close()
@@ -1581,6 +1745,7 @@ class MediaThread(threading.Thread):
 
     def stop(self) -> None:
         self.stop_ev.set()
+        self.wake_ev.set()
 
 
 class Session:
@@ -1598,6 +1763,9 @@ class Session:
         self.authed = False
         self.hello_at = time.monotonic()
         self.aead = False
+        self.nack = False
+        self.fec_k = 0
+        self.fec_low_since: Optional[float] = None
         self.pending_hb: Dict[int, float] = {}
         self.msg_times: List[float] = []
         self.ready_at: Optional[float] = None
@@ -1657,6 +1825,9 @@ class Session:
         self.server.release(self)
         log.info("[%s] sessao liberada (datagramas enviados=%d, PLI=%d)", self.tag,
                  self.media.sent if self.media else 0, self.pli_count)
+        if self.media and (self.nack or self.fec_k):
+            log.info("[%s] recuperacao: %s", self.tag,
+                     " ".join("%s=%d" % kv for kv in self.media.stats.items()))
 
     # ---- handshake
     def _handshake(self) -> None:
@@ -1699,6 +1870,8 @@ class Session:
             if isinstance(lst, list) and want not in lst:
                 raise _Abort("sem %s em comum" % key, "CODEC")
         aead = bool(srv.aead_enabled and caps.get("aead") is True)
+        self.nack = bool(caps.get("nack") is True and not self.cfg.no_nack)
+        want_fec = bool(caps.get("fec") is True and self.cfg.fec != "off")
         if self.cfg.seed is not None:
             rng = random.Random("bsp-live-%d-%d" % (self.cfg.seed, srv.next_session_no()))
         else:
@@ -1707,15 +1880,19 @@ class Session:
         keys = derive_session_keys(srv.kt, nonce_r, self.params.nonce_s, self.params.session_id) if aead else None
         self.engine = make_engine(srv.vclip, srv.aclip, self.params, keys, self.cfg.video_ts_offset,
                                   self.cfg.video_seq_start, self.cfg.audio_seq_start)
+        if want_fec and srv.fec_ssrc not in (self.params.vssrc, self.params.assrc):
+            self.fec_k = FEC_K
+            self.engine.fs = RtpStream(srv.fec_ssrc, FEC_PT, rng.getrandbits(16))
         welcome = build_welcome(self.cfg.name, self.params, srv.vclip, srv.aclip, self.cfg.latency,
                                 srv.feedback_port, aead, self.cfg.keyframe_interval_ms,
-                                welcome_proof(srv.kt, nonce_r, self.params.nonce_s) if srv.kt else None)
+                                welcome_proof(srv.kt, nonce_r, self.params.nonce_s) if srv.kt else None,
+                                self.nack, self.fec_k, srv.fec_ssrc)
         self.send(welcome)
         self.authed = True
         self.hello_at = time.monotonic()
         self.aead = aead
-        log.info("[%s] receptor autenticado: %s (aead=%s); WELCOME enviado", self.tag,
-                 safe_text(hello.get("clientName", hello.get("clientId", "?"))), aead)
+        log.info("[%s] receptor autenticado: %s (aead=%s nack=%s fecK=%d); WELCOME enviado", self.tag,
+                 safe_text(hello.get("clientName", hello.get("clientId", "?"))), aead, self.nack, self.fec_k)
 
     # ---- laco principal
     def _serve(self) -> None:
@@ -1779,6 +1956,36 @@ class Session:
                     fmt_at = None
         self.stop_requested = True
 
+    # ---- Fase 2
+    def request_idr(self, reason: str) -> bool:
+        """IDR no proximo quadro, respeitando o limite do PLI (1 por 500 ms). Qualquer thread."""
+        now = time.monotonic()
+        if self.engine is None or now - self.last_pli < PLI_MIN_INTERVAL_S:
+            self.pli_ignored += 1
+            return False
+        self.last_pli = now
+        self.engine.force_idr = True
+        log.info("[%s] IDR forcado: %s", self.tag, reason)
+        return True
+
+    def on_report(self, f: dict) -> None:
+        """Liga/desliga a FEC desta sessao pela perda de video ANTES da recuperacao (lossFracV)."""
+        media = self.media
+        if media is None or self.fec_k == 0 or self.cfg.fec != "auto":
+            return
+        now = time.monotonic()
+        loss = f["lossFracV"]
+        if loss >= FEC_ON_LOSS:
+            self.fec_low_since = None
+            media.set_fec(True)
+        elif loss <= FEC_OFF_LOSS:
+            if self.fec_low_since is None:
+                self.fec_low_since = now
+            elif media.fec_active and now - self.fec_low_since >= FEC_OFF_AFTER_S:
+                media.set_fec(False)
+        else:
+            self.fec_low_since = None
+
     def _handle(self, line: bytes) -> None:
         now = time.monotonic()
         self.msg_times = [t for t in self.msg_times if now - t < 1.0]
@@ -1805,7 +2012,8 @@ class Session:
                 raise _Abort("READY com udpPort invalido", "FORMAT")
             if self.ready_at is None:
                 self.ready_at = now
-                self.media = MediaThread(self.engine, (self.addr[0], port), self.cfg, self.tag.replace(":", "-"))
+                self.media = MediaThread(self.engine, (self.addr[0], port), self.cfg, self.tag.replace(":", "-"),
+                                         self.nack, self.fec_k, self.request_idr)
                 self.media.start()
                 self.server.note_streaming()
                 log.info("[%s] READY: enviando midia para a porta UDP %d", self.tag, port)
@@ -1829,6 +2037,8 @@ class SourceServer:
         self.sessions: List[Session] = []
         self.session_count = 0
         self.fb_stats = {"REPORT": 0, "NACK": 0, "PLI": 0, "SR_ECHO": 0, "bad": 0}
+        fec_rng = random.Random("bsp-fec-%d" % cfg.seed) if cfg.seed is not None else random.SystemRandom()
+        self.fec_ssrc = fec_rng.getrandbits(32)           # Fase 2: SSRC da FEC, comum a todas as sessoes
         self.kt: Optional[bytes] = token_to_kt(cfg.token) if cfg.token else None
         self.aead_enabled = not cfg.no_aead
         if self.aead_enabled and self.kt is None:
@@ -1980,6 +2190,9 @@ class SourceServer:
             kind, f = parsed
             self.fb_stats[kind] += 1
             if kind == "REPORT":
+                sess = self._session_for_report(addr[0], f["highestSeqV"])
+                if sess is not None:
+                    sess.on_report(f)
                 now = time.monotonic()
                 if now - last_log >= 1.0 or log.isEnabledFor(logging.DEBUG):
                     last_log = now
@@ -1989,7 +2202,28 @@ class SourceServer:
             elif kind == "PLI":
                 self._on_pli(f["ssrc"], addr[0])
             elif kind == "NACK":
-                log.debug("NACK ignorado (nack=false no WELCOME): %s", f)
+                self._on_nack(f, addr[0])
+
+    def _session_for_report(self, ip: str, highest_seq_v: int) -> Optional[Session]:
+        """O REPORT nao traz SSRC: escolhe, entre as sessoes desse IP, a de seq de video mais proximo."""
+        with self.lock:
+            cands = [s for s in self.sessions if s.addr[0] == ip and s.engine is not None]
+        if len(cands) <= 1:
+            return cands[0] if cands else None
+        return min(cands, key=lambda s: min((s.engine.vs.seq - highest_seq_v) & 0xFFFF,
+                                            (highest_seq_v - s.engine.vs.seq) & 0xFFFF))
+
+    def _on_nack(self, f: dict, ip: str) -> None:
+        ssrc = f["ssrc"]
+        with self.lock:
+            sess = next((s for s in self.sessions if s.params and s.addr[0] == ip
+                         and ssrc in (s.params.vssrc, s.params.assrc)), None)
+        if sess is None or sess.media is None or not sess.nack:
+            log.debug("NACK ignorado (sessao sem nack): %s", f)
+            return
+        base, mask = f["baseSeq"], f["bitmask"]
+        seqs = [base] + [(base + i + 1) & 0xFFFF for i in range(16) if mask >> i & 1]
+        sess.media.on_nack(ssrc, seqs)
 
     def _on_pli(self, ssrc: int, ip: str) -> None:
         with self.lock:
@@ -2060,6 +2294,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--jitter", type=float, default=0.0, help="atraso aleatorio de 0..MS por pacote (ordem mantida)")
     g.add_argument("--duplicate", type=float, default=0.0, help="P%% dos pacotes duplicados")
     g.add_argument("--seed", type=int, default=None, help="semente (reproduzivel)")
+    g = p.add_argument_group("recuperacao de perda (Fase 2)")
+    g.add_argument("--no-nack", action="store_true", help="nao atende NACK (WELCOME.net.nack=false)")
+    g.add_argument("--fec", choices=("auto", "on", "off"), default="auto",
+                   help="FEC XOR (PT 98): auto = liga/desliga pelo REPORT (padrao); on = sempre; off = nunca")
     g = p.add_argument_group("controle de sessao (teste de START/STOP/FORMAT)")
     g.add_argument("--stop-after", type=float, default=None, help="manda STOP S segundos apos o READY")
     g.add_argument("--start-after", type=float, default=None, help="manda START S segundos apos o STOP")
