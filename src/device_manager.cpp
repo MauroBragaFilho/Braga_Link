@@ -244,7 +244,7 @@ std::vector<bdsm::TallyTarget> DeviceManager::tallyTargets() const
 	for (const auto &k : order_) {
 		const Device *d = device(k);
 		if (d)
-			out.push_back(bdsm::TallyTarget{d->key, d->ndiStreamName(), d->mapping});
+			out.push_back(bdsm::TallyTarget{d->key, d->ndiStreamName(), d->mapping, d->bspStreamName()});
 	}
 	return out;
 }
@@ -291,9 +291,10 @@ void DeviceManager::onState(const std::string &key, const bdsm::LinkState &st)
 	if (st.is_placeholder())
 		return;
 	auto old = d->ndiStreamName();
+	auto oldBsp = d->bspStreamName();
 	d->state = st;
 	store_->set_name(key, st.device_name);
-	if (old != st.ndi_stream_name)
+	if (old != st.ndi_stream_name || oldBsp != st.bsp_stream_name)
 		emit tallyInputsChanged();
 	if (d->battery.update(st.battery_level)) {
 		QString msg = QStringLiteral("Bateria baixa em %1: %2%").arg(d->displayName()).arg(st.battery_level);

@@ -1,6 +1,9 @@
 #include "tally.hpp"
 
 #include <set>
+#include <utility>
+
+#include "bsp_link.hpp" // normalize_device_name
 
 namespace bdsm {
 namespace {
@@ -108,8 +111,16 @@ std::optional<std::string> expected_ndi_name(const std::optional<std::string> &n
 namespace {
 
 struct Reach {
-	std::set<std::string> ndi;   // nomes NDI normalizados
-	std::set<std::string> names; // nomes de fonte normalizados
+	std::set<std::string> ndi;         // nomes NDI normalizados
+	std::set<std::string> names;       // nomes de fonte normalizados
+	std::vector<BspTallySettings> bsp; // settings das fontes BSP visiveis
+
+	void merge(const Reach &o)
+	{
+		ndi.insert(o.ndi.begin(), o.ndi.end());
+		names.insert(o.names.begin(), o.names.end());
+		bsp.insert(bsp.end(), o.bsp.begin(), o.bsp.end());
+	}
 };
 
 void walk(SceneGraph &g, const std::string &scene, int depth, std::set<std::string> &visited, Reach &r)
@@ -123,9 +134,13 @@ void walk(SceneGraph &g, const std::string &scene, int depth, std::set<std::stri
 			walk(g, src, depth + 1, visited, r);
 			continue;
 		}
-		if (auto n = g.ndi_name_of(src))
+		if (auto n = g.ndi_name_of(src)) {
 			if (!n->empty())
 				r.ndi.insert(norm(*n));
+			continue; // fonte NDI: nao e BSP
+		}
+		if (auto b = g.bsp_settings_of(src))
+			r.bsp.push_back(std::move(*b));
 	}
 }
 
@@ -160,14 +175,53 @@ bool ndi_name_matches_stream(const std::string &obs_ndi_name, const std::string 
 
 namespace {
 
-bool matches(const TallyTarget &t, const Reach &r)
+// O que o casamento automatico do BSP precisa saber de TODOS os celulares da lista.
+struct BspCtx {
+	std::set<std::string> keys;       // chaves ("host:porta") existentes
+	std::map<std::string, int> names; // bspStreamName normalizado -> quantos celulares o anunciam
+};
+
+BspCtx bsp_ctx(const std::vector<TallyTarget> &targets)
+{
+	BspCtx c;
+	for (const auto &t : targets) {
+		c.keys.insert(t.key);
+		if (t.bsp_stream_name) {
+			const std::string n = bsp::normalize_device_name(*t.bsp_stream_name);
+			if (!n.empty())
+				++c.names[n];
+		}
+	}
+	return c;
+}
+
+// Regra do cabecalho (tally.hpp): chave valida casa so com o seu celular; sem ela, nome sem ambiguidade.
+bool bsp_matches(const TallyTarget &t, const BspTallySettings &s, const BspCtx &c)
+{
+	// a) chave: so vale enquanto `device` for aquele para o qual foi gravada (como em read_config da fonte)
+	//    e se ainda existe um celular com ela na lista
+	if (!s.link_key.empty() && s.link_device == s.device && c.keys.count(s.link_key))
+		return s.link_key == t.key;
+	// b) nome: com o BSP do celular no ar (bspStreamName) e um unico celular com esse nome
+	if (!t.bsp_stream_name)
+		return false;
+	const std::string want = bsp::normalize_device_name(*t.bsp_stream_name);
+	if (want.empty() || bsp::normalize_device_name(s.device) != want)
+		return false;
+	auto it = c.names.find(want);
+	return it != c.names.end() && it->second == 1;
+}
+
+bool matches(const TallyTarget &t, const Reach &r, const BspCtx &c)
 {
 	if (!t.mapping.empty())
 		return r.names.count(norm(t.mapping)) > 0;
-	if (!t.ndi_stream_name || t.ndi_stream_name->empty())
-		return false;
-	for (const auto &n : r.ndi)
-		if (ndi_name_matches_stream(n, *t.ndi_stream_name))
+	if (t.ndi_stream_name && !t.ndi_stream_name->empty())
+		for (const auto &n : r.ndi)
+			if (ndi_name_matches_stream(n, *t.ndi_stream_name))
+				return true;
+	for (const auto &s : r.bsp)
+		if (bsp_matches(t, s, c))
 			return true;
 	return false;
 }
@@ -182,17 +236,17 @@ std::map<std::string, std::string> compute_tally(SceneGraph &graph, const std::v
 		auto from = graph.transition_from_scene();
 		if (from && graph.is_scene(*from)) {
 			// `prog` (destino) ainda nao esta totalmente no ar: vira PREVIEW; a origem segue PROGRAM.
-			Reach incoming = prog;
+			Reach incoming = std::move(prog);
 			prog = collect(graph, from);
-			prev.ndi.insert(incoming.ndi.begin(), incoming.ndi.end());
-			prev.names.insert(incoming.names.begin(), incoming.names.end());
+			prev.merge(incoming);
 		}
 	}
+	const BspCtx ctx = bsp_ctx(targets);
 	std::map<std::string, std::string> out;
 	for (const auto &t : targets) {
-		if (matches(t, prog))
+		if (matches(t, prog, ctx))
 			out[t.key] = "PROGRAM";
-		else if (matches(t, prev))
+		else if (matches(t, prev, ctx))
 			out[t.key] = "PREVIEW";
 		else
 			out[t.key] = "OFF";

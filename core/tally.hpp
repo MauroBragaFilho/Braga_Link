@@ -1,10 +1,30 @@
 // Motor de tally independente do OBS (porta de bdsm_link/tally.py).
 //
 // Regra: PROGRAM > PREVIEW > OFF. Transicao em andamento (Fade etc.): ver compute_tally(). Um celular esta "na cena" quando alguma fonte
-// VISIVEL da cena (incluindo cenas aninhadas e grupos) e a fonte NDI dele:
-//  - mapeamento manual: nome da fonte do OBS == `mapping` do dispositivo; ou
-//  - automatico: `ndi_source_name` do OBS casa com "BDSM (<ndiStreamName>)"
-//    (sem diferenciar maiusculas, tolerante a espacos, tolerante ao prefixo da maquina).
+// VISIVEL da cena (incluindo cenas aninhadas e grupos) e a fonte dele (BSP ou NDI):
+//  - mapeamento manual (precedencia total): nome da fonte do OBS == `mapping` do dispositivo. Com
+//    mapeamento, o casamento automatico (NDI e BSP) nao e usado para aquele celular;
+//  - automatico NDI: `ndi_source_name` de uma fonte `ndi_source` casa com "BDSM (<ndiStreamName>)"
+//    (sem diferenciar maiusculas, tolerante a espacos, tolerante ao prefixo da maquina);
+//  - automatico BSP: fonte `bdsm_bsp_source` (settings `device`, `link_key`, `link_device`; ver core/bsp_link.hpp):
+//    a) pela CHAVE: `link_key` nao vazia, `link_device == device` (a chave so vale enquanto `device` nao
+//       foi trocado) e `link_key` e a chave ("host:porta") de um celular da lista: e a mesma chave que o
+//       dock grava ao criar a fonte. Uma fonte com chave valida casa SO com aquele celular, nunca por nome.
+//       Nao depende do bspStreamName (funciona com o BSP pausado e com apps antigos);
+//    b) pelo NOME, so quando a fonte nao tem chave valida (criada pelo painel do OBS, `device` trocado
+//       depois, ou chave de um celular que saiu da lista): normalize_device_name(device) ==
+//       normalize_device_name(bspStreamName), com o bspStreamName presente no LinkState. Nao ha outro
+//       fallback (nome generico do aparelho, IP): na duvida o tally fica apagado, para nao acender o
+//       celular errado.
+//
+// Dois celulares com o mesmo nome BSP (decisao): o mDNS renomeia um deles para "BDSM (X) (2)", mas
+// normalize_device_name tira esse sufixo, entao o nome nao diz qual e qual. Por isso o casamento por NOME
+// so vale quando exatamente UM celular da lista anuncia aquele bspStreamName (contando todos os da lista,
+// inclusive os com mapeamento manual e os desconectados, cujo ultimo LinkState continua valendo). Com dois
+// ou mais, nenhum acende por nome (ambiguo). Fontes criadas pelo dock nao tem esse problema (casam pela
+// chave); para as outras, o usuario resolve com o mapeamento manual ("Fonte do OBS para o tally") ou, se
+// for o MESMO celular listado duas vezes (IP antigo e novo), removendo a entrada velha. O NDI segue como
+// antes (os dois acendem).
 #pragma once
 
 #include <map>
@@ -13,6 +33,13 @@
 #include <vector>
 
 namespace bdsm {
+
+// Settings de uma fonte BSP (`bdsm_bsp_source`) que o tally usa (chaves em core/bsp_link.hpp).
+struct BspTallySettings {
+	std::string device;      // `device`: "BDSM (<nome>)" escolhido na lista mDNS ou gravado pelo dock
+	std::string link_key;    // `link_key`: chave do celular no Link ("host:porta"), gravada pelo dock
+	std::string link_device; // `link_device`: o `device` para o qual `link_key` foi gravada
+};
 
 // Abstracao minima do grafo de cenas. Cenas e fontes sao identificadas por NOME:
 // assim nenhum ponteiro obs_* vive fora da implementacao real.
@@ -27,6 +54,9 @@ public:
 	virtual bool is_scene(const std::string &source) = 0;
 	// `ndi_source_name` se a fonte for do tipo `ndi_source`; senao nullopt.
 	virtual std::optional<std::string> ndi_name_of(const std::string &source) = 0;
+	// Settings `device`/`link_key`/`link_device` se a fonte for do tipo `bdsm_bsp_source`; senao nullopt.
+	// Padrao: nullopt (grafo sem fontes BSP).
+	virtual std::optional<BspTallySettings> bsp_settings_of(const std::string & /*source*/) { return std::nullopt; }
 	// Ha uma transicao de cena em andamento (canal de saida 0 do OBS)? Padrao: nao.
 	virtual bool transition_active() { return false; }
 	// Cena de ORIGEM (a que esta saindo) da transicao em andamento; nullopt se desconhecida.
@@ -40,9 +70,10 @@ std::string norm(const std::string &s);
 std::optional<std::string> expected_ndi_name(const std::optional<std::string> &ndi_stream_name);
 
 struct TallyTarget {
-	std::string key;
-	std::optional<std::string> ndi_stream_name;
-	std::string mapping; // "" = automatico
+	std::string key;                            // chave do celular no Link ("host:porta")
+	std::optional<std::string> ndi_stream_name; // LinkState.ndiStreamName (nullopt = NDI desligado)
+	std::string mapping;                        // "" = automatico
+	std::optional<std::string> bsp_stream_name; // LinkState.bspStreamName (nullopt = BSP desligado ou app antigo)
 };
 
 // O nome NDI de uma fonte do OBS (`ndi_source_name`, ex.: "OUTRO-PC (Galaxy A51)") corresponde ao

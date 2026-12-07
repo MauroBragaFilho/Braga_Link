@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+
+#include "bsp_link.hpp" // kBspSourceId e as chaves de configuracao da fonte BSP
 
 namespace bdsm_qt {
 
@@ -113,6 +116,31 @@ std::optional<std::string> ObsSceneGraph::ndi_name_of(const std::string &source)
 			const char *n = obs_data_get_string(settings, kNdiSettingName);
 			if (n && *n)
 				r = std::string(n);
+			obs_data_release(settings);
+		}
+	}
+	obs_source_release(src);
+	return r;
+}
+
+std::optional<bdsm::BspTallySettings> ObsSceneGraph::bsp_settings_of(const std::string &source)
+{
+	obs_source_t *src = obs_get_source_by_name(source.c_str());
+	if (!src)
+		return std::nullopt;
+	std::optional<bdsm::BspTallySettings> r;
+	const char *id = obs_source_get_unversioned_id(src);
+	if (id && std::strcmp(id, bdsm::bsp::kBspSourceId) == 0) {
+		obs_data_t *settings = obs_source_get_settings(src); // precisa de release
+		if (settings) {
+			bdsm::BspTallySettings s;
+			if (const char *d = obs_data_get_string(settings, bdsm::bsp::kSettingDevice))
+				s.device = d;
+			if (const char *k = obs_data_get_string(settings, bdsm::bsp::kSettingLinkKey))
+				s.link_key = k;
+			if (const char *ld = obs_data_get_string(settings, bdsm::bsp::kSettingLinkDevice))
+				s.link_device = ld;
+			r = std::move(s);
 			obs_data_release(settings);
 		}
 	}

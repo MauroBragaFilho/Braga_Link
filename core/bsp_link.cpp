@@ -4,7 +4,7 @@
 #include <cctype>
 
 #include "bsp_proto.hpp"
-#include "ndi_link.hpp" // unique_source_name
+#include "source_naming.hpp" // friendly_source_name, unique_source_name
 
 namespace bdsm::bsp {
 
@@ -252,7 +252,7 @@ int match_device_name(const std::string &want, const std::vector<std::string> &n
 
 std::string friendly_bsp_source_name(const std::string &device_name)
 {
-	// reaproveita a sanitizacao do nome do NDI ("BDSM - X") e troca o prefixo
+	// reaproveita a sanitizacao do nome neutro ("BDSM - X", core/source_naming) e troca o prefixo
 	std::string f = friendly_source_name(device_name);
 	return "BSP - " + f.substr(7);
 }

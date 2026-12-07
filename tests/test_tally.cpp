@@ -13,11 +13,12 @@ using namespace bdsm;
 namespace {
 
 // scenes: {cena: [fontes]}; grupos ja vem expandidos (como no grafo real);
-// ndi: {fonte: ndi_source_name}.
+// ndi: {fonte: ndi_source_name}; bsp: {fonte: settings da fonte `bdsm_bsp_source`}.
 class FakeGraph : public SceneGraph {
 public:
 	std::map<std::string, std::vector<std::string>> scenes;
 	std::map<std::string, std::string> ndi;
+	std::map<std::string, BspTallySettings> bsp;
 	std::optional<std::string> program, preview;
 	std::set<std::pair<std::string, std::string>> hidden;
 	bool in_transition = false;
@@ -47,6 +48,13 @@ public:
 			return std::nullopt;
 		return it->second;
 	}
+	std::optional<BspTallySettings> bsp_settings_of(const std::string &source) override
+	{
+		auto it = bsp.find(source);
+		if (it == bsp.end())
+			return std::nullopt;
+		return it->second;
+	}
 };
 
 FakeGraph base_graph()
@@ -57,8 +65,8 @@ FakeGraph base_graph()
 	return g;
 }
 
-TallyTarget A51() { return TallyTarget{"a51", std::string("Galaxy A51"), ""}; }
-TallyTarget S20() { return TallyTarget{"s20", std::string("Galaxy S20 FE"), ""}; }
+TallyTarget A51() { return TallyTarget{"a51", std::string("Galaxy A51"), "", std::nullopt}; }
+TallyTarget S20() { return TallyTarget{"s20", std::string("Galaxy S20 FE"), "", std::nullopt}; }
 
 using Result = std::map<std::string, std::string>;
 
@@ -140,7 +148,7 @@ TEST(tally_ndi_off_never_matches)
 {
 	auto g = base_graph();
 	g.program = "Cena A51";
-	CHECK_EQ(compute_tally(g, {TallyTarget{"x", std::nullopt, ""}})["x"], "OFF");
+	CHECK_EQ(compute_tally(g, {TallyTarget{"x", std::nullopt, "", std::nullopt}})["x"], "OFF");
 }
 
 TEST(tally_no_false_positive_on_prefix)
@@ -156,8 +164,8 @@ TEST(tally_manual_mapping)
 	auto g = base_graph();
 	g.program = "Cena S20";
 	g.ndi["Cam S20"] = "QUALQUER (outro nome)";
-	TallyTarget autoT{"s20", std::string("Galaxy S20 FE"), ""};
-	TallyTarget manual{"s20", std::string("Galaxy S20 FE"), "cam s20"};
+	TallyTarget autoT{"s20", std::string("Galaxy S20 FE"), "", std::nullopt};
+	TallyTarget manual{"s20", std::string("Galaxy S20 FE"), "cam s20", std::nullopt};
 	CHECK_EQ(compute_tally(g, {autoT})["s20"], "OFF"); // nome NDI diferente: so o mapeamento resolve
 	CHECK_EQ(compute_tally(g, {manual})["s20"], "PROGRAM");
 }
@@ -166,7 +174,7 @@ TEST(tally_manual_mapping_overrides_auto)
 {
 	auto g = base_graph();
 	g.program = "Cena A51";
-	TallyTarget t{"s20", std::string("Galaxy S20 FE"), "Cam A51"};
+	TallyTarget t{"s20", std::string("Galaxy S20 FE"), "Cam A51", std::nullopt};
 	CHECK_EQ(compute_tally(g, {t})["s20"], "PROGRAM");
 	auto g2 = base_graph();
 	g2.program = "Cena S20";
@@ -204,7 +212,7 @@ TEST(tally_transition_studio_mode_keeps_real_preview)
 	g.preview = "Cena C"; // Modo Estudio: a previa continua PREVIEW durante a transicao
 	g.in_transition = true;
 	g.from_scene = "Cena A51";
-	TallyTarget c{"c", std::string("Celular C"), ""};
+	TallyTarget c{"c", std::string("Celular C"), "", std::nullopt};
 	CHECK_EQ(compute_tally(g, {A51(), S20(), c}),
 		 (Result{{"a51", "PROGRAM"}, {"s20", "PREVIEW"}, {"c", "PREVIEW"}}));
 }
@@ -226,7 +234,7 @@ TEST(tally_transition_from_nested_scene_and_manual_mapping)
 	g.program = "Cena S20";
 	g.in_transition = true;
 	g.from_scene = "Mestre"; // origem aninha a cena do A51
-	TallyTarget manual{"m", std::string("Galaxy A51"), "Cam S20"};
+	TallyTarget manual{"m", std::string("Galaxy A51"), "Cam S20", std::nullopt};
 	CHECK_EQ(compute_tally(g, {A51(), S20(), manual}),
 		 (Result{{"a51", "PROGRAM"}, {"s20", "PREVIEW"}, {"m", "PREVIEW"}}));
 }
@@ -238,6 +246,192 @@ TEST(tally_transition_from_equals_destination)
 	g.in_transition = true;
 	g.from_scene = "Cena A51"; // re-corte para a mesma cena
 	CHECK_EQ(compute_tally(g, {A51(), S20()}), (Result{{"a51", "PROGRAM"}, {"s20", "OFF"}}));
+}
+
+// ---- tally automatico das fontes BSP (`bdsm_bsp_source`): chave do Link ou bspStreamName
+namespace {
+
+const std::string kKeyA = "192.168.0.20:8080";
+const std::string kKeyB = "192.168.0.21:8080";
+
+// Como o dock grava ao criar a fonte: `link_device == device`.
+BspTallySettings bsp_keyed(const std::string &device, const std::string &key) { return BspTallySettings{device, key, device}; }
+// Criada pelo painel do OBS (celular escolhido na lista mDNS): sem chave.
+BspTallySettings bsp_by_name(const std::string &device) { return BspTallySettings{device, "", ""}; }
+
+// Celular com o NDI desligado.
+TallyTarget bsp_phone(const std::string &key, const std::optional<std::string> &bsp_name, const std::string &mapping = "")
+{
+	return TallyTarget{key, std::nullopt, mapping, bsp_name};
+}
+
+// Fontes NDI de base_graph() + "BSP - A" (chave kKeyA, "Scorpio") e "BSP - B" (so nome, "Pixel 7").
+FakeGraph bsp_graph()
+{
+	FakeGraph g = base_graph();
+	g.scenes["Cena BSP A"] = {"BSP - A"};
+	g.scenes["Cena BSP B"] = {"BSP - B"};
+	g.bsp["BSP - A"] = bsp_keyed("BDSM (Scorpio)", kKeyA);
+	g.bsp["BSP - B"] = bsp_by_name("BDSM (Pixel 7)");
+	return g;
+}
+
+// Grafo que nao conhece o BSP (como os fakes antigos): usa o padrao de bsp_settings_of().
+class NoBspGraph : public SceneGraph {
+public:
+	std::optional<std::string> program_scene() override { return std::string("Cena"); }
+	std::optional<std::string> preview_scene() override { return std::nullopt; }
+	std::vector<std::string> scene_sources(const std::string &) override { return {"BSP - A"}; }
+	bool is_scene(const std::string &source) override { return source == "Cena"; }
+	std::optional<std::string> ndi_name_of(const std::string &) override { return std::nullopt; }
+};
+
+} // namespace
+
+TEST(tally_bsp_matches_by_key_without_stream_name)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP A";
+	// a chave basta: BSP pausado ou app antigo (sem bspStreamName) ainda acende
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::nullopt)})[kKeyA], "PROGRAM");
+	// fonte com chave valida nunca casa por nome com OUTRO celular, mesmo com o mesmo bspStreamName
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::nullopt), bsp_phone(kKeyB, std::string("Scorpio"))}),
+		 (Result{{kKeyA, "PROGRAM"}, {kKeyB, "OFF"}}));
+}
+
+TEST(tally_bsp_matches_by_name_when_no_key)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP B";
+	const TallyTarget b = bsp_phone(kKeyB, std::string("Pixel 7"));
+	CHECK_EQ(compute_tally(g, {b})[kKeyB], "PROGRAM");
+	g.bsp["BSP - B"].device = "  bdsm (PIXEL   7) "; // maiusculas e espacos
+	CHECK_EQ(compute_tally(g, {b})[kKeyB], "PROGRAM");
+	g.bsp["BSP - B"].device = "BDSM (Pixel 7) (2)"; // renomeado pelo mDNS por conflito de nome
+	CHECK_EQ(compute_tally(g, {b})[kKeyB], "PROGRAM");
+	g.bsp["BSP - B"].device = "BDSM (Pixel 7a)"; // outro aparelho: sem falso positivo por prefixo
+	CHECK_EQ(compute_tally(g, {b})[kKeyB], "OFF");
+}
+
+TEST(tally_bsp_key_ignored_after_device_changed)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP A";
+	g.bsp["BSP - A"].device = "BDSM (Pixel 7)"; // trocado no painel: a chave era do "Scorpio"
+	// link_device != device: a chave nao vale mais e o celular dela nao acende...
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::string("Scorpio"))})[kKeyA], "OFF");
+	// ...e o celular escolhido agora casa pelo nome
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::string("Scorpio")), bsp_phone(kKeyB, std::string("Pixel 7"))}),
+		 (Result{{kKeyA, "OFF"}, {kKeyB, "PROGRAM"}}));
+}
+
+TEST(tally_bsp_without_stream_name_and_without_key_never_matches)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP B";
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::nullopt)})[kKeyB], "OFF"); // BSP desligado ou app antigo
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::string("   "))})[kKeyB], "OFF");
+	g.bsp["BSP - B"].device = ""; // fonte sem celular escolhido (so IP manual)
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::string("Pixel 7"))})[kKeyB], "OFF");
+	g.bsp["BSP - B"] = BspTallySettings{"", "", ""};
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::string("Pixel 7"))})[kKeyB], "OFF");
+}
+
+TEST(tally_bsp_key_of_phone_not_in_list_falls_back_to_name)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP A"; // chave kKeyA, device "BDSM (Scorpio)"
+	// o celular da chave saiu da lista (ex.: IP novo => chave nova): vale o nome, se for unico
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::string("Scorpio"))})[kKeyB], "PROGRAM");
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyB, std::nullopt)})[kKeyB], "OFF");
+}
+
+TEST(tally_bsp_two_phones_same_name)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP B"; // fonte so com nome ("Pixel 7"), sem chave
+	const TallyTarget b1 = bsp_phone(kKeyA, std::string("Pixel 7"));
+	const TallyTarget b2 = bsp_phone(kKeyB, std::string("pixel  7"));
+	// ambiguo: nenhum acende por nome (melhor apagado do que o celular errado)
+	CHECK_EQ(compute_tally(g, {b1, b2}), (Result{{kKeyA, "OFF"}, {kKeyB, "OFF"}}));
+	// o celular com mapeamento manual tambem conta para a ambiguidade
+	CHECK_EQ(compute_tally(g, {b1, bsp_phone(kKeyB, std::string("Pixel 7"), "Logo")}),
+		 (Result{{kKeyA, "OFF"}, {kKeyB, "OFF"}}));
+	// fonte com chave (criada pelo dock): so o celular da chave acende
+	g.bsp["BSP - B"] = bsp_keyed("BDSM (Pixel 7)", kKeyB);
+	CHECK_EQ(compute_tally(g, {b1, b2}), (Result{{kKeyA, "OFF"}, {kKeyB, "PROGRAM"}}));
+}
+
+TEST(tally_bsp_manual_mapping_keeps_precedence)
+{
+	auto g = bsp_graph();
+	g.program = "Cena BSP A";
+	// mapeado para outra fonte, fora do ar: a fonte BSP do celular (com chave) no ar nao acende
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::string("Scorpio"), "Logo")})[kKeyA], "OFF");
+	g.program = "Texto";
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::string("Scorpio"), "Logo")})[kKeyA], "PROGRAM");
+	// mapeamento pelo nome da propria fonte BSP (o que o botao do dock grava) continua funcionando
+	g.program = "Cena BSP B";
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::nullopt, "BSP - B")})[kKeyA], "PROGRAM");
+}
+
+TEST(tally_bsp_and_ndi_together)
+{
+	auto g = bsp_graph();
+	g.scenes["Mix"] = {"Cam A51", "BSP - A"};
+	g.program = "Mix";
+	const TallyTarget ndiOnly{"a51", std::string("Galaxy A51"), "", std::nullopt};
+	const TallyTarget both{kKeyB, std::string("Pixel 7"), "", std::string("Pixel 7")}; // NDI e BSP ligados
+	CHECK_EQ(compute_tally(g, {ndiOnly, bsp_phone(kKeyA, std::nullopt), both}),
+		 (Result{{"a51", "PROGRAM"}, {kKeyA, "PROGRAM"}, {kKeyB, "OFF"}}));
+	// com os dois ligados, acende pela fonte BSP ou pela NDI
+	g.program = "Cena BSP B";
+	CHECK_EQ(compute_tally(g, {both})[kKeyB], "PROGRAM");
+	g.scenes["So NDI"] = {"Cam Pixel"};
+	g.ndi["Cam Pixel"] = "BDSM (Pixel 7)";
+	g.program = "So NDI";
+	CHECK_EQ(compute_tally(g, {both})[kKeyB], "PROGRAM");
+}
+
+TEST(tally_bsp_studio_mode_and_transition)
+{
+	auto g = bsp_graph();
+	const TallyTarget a = bsp_phone(kKeyA, std::nullopt);           // casa pela chave
+	const TallyTarget b = bsp_phone(kKeyB, std::string("Pixel 7")); // casa pelo nome
+	g.program = "Cena BSP A";
+	g.preview = "Cena BSP B";
+	CHECK_EQ(compute_tally(g, {a, b}), (Result{{kKeyA, "PROGRAM"}, {kKeyB, "PREVIEW"}}));
+	// corte A -> B em andamento: a origem segue PROGRAM, o destino fica PREVIEW ate terminar
+	g.preview.reset();
+	g.program = "Cena BSP B";
+	g.in_transition = true;
+	g.from_scene = "Cena BSP A";
+	CHECK_EQ(compute_tally(g, {a, b}), (Result{{kKeyA, "PROGRAM"}, {kKeyB, "PREVIEW"}}));
+	g.in_transition = false;
+	CHECK_EQ(compute_tally(g, {a, b}), (Result{{kKeyA, "OFF"}, {kKeyB, "PROGRAM"}}));
+}
+
+TEST(tally_bsp_nested_scene_group_and_hidden)
+{
+	auto g = bsp_graph();
+	g.scenes["Mestre"] = {"Logo", "Cena BSP A"}; // cena aninhada
+	g.scenes["Com grupo"] = {"Logo", "BSP - B"}; // filho do grupo ja vem plano
+	g.program = "Mestre";
+	g.preview = "Com grupo";
+	const TallyTarget a = bsp_phone(kKeyA, std::nullopt);
+	const TallyTarget b = bsp_phone(kKeyB, std::string("Pixel 7"));
+	CHECK_EQ(compute_tally(g, {a, b}), (Result{{kKeyA, "PROGRAM"}, {kKeyB, "PREVIEW"}}));
+	g.hidden.insert({"Cena BSP A", "BSP - A"});
+	g.hidden.insert({"Com grupo", "BSP - B"});
+	CHECK_EQ(compute_tally(g, {a, b}), (Result{{kKeyA, "OFF"}, {kKeyB, "OFF"}}));
+}
+
+TEST(tally_scene_graph_without_bsp_support)
+{
+	NoBspGraph g;
+	CHECK(!g.bsp_settings_of("BSP - A").has_value());
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::string("Scorpio"))})[kKeyA], "OFF");
+	CHECK_EQ(compute_tally(g, {bsp_phone(kKeyA, std::nullopt, "BSP - A")})[kKeyA], "PROGRAM"); // manual segue valendo
 }
 
 TEST(ndi_name_matches_stream_cases)
@@ -312,6 +506,38 @@ TEST(state_null_ndi_and_missing_fields)
 	CHECK_EQ(s.tally, "OFF");
 	CHECK_EQ(s.battery_level, 0);
 	CHECK_EQ(s.device_name, "BDSM Device");
+}
+
+TEST(state_bsp_stream_name_optional)
+{
+	LinkState s;
+	CHECK(LinkState::from_json("{\"bspStreamName\":\"Scorpio\",\"ndiStreamName\":null}", s));
+	CHECK(s.bsp_stream_name.has_value());
+	CHECK_EQ(*s.bsp_stream_name, "Scorpio");
+	CHECK(!s.ndi_stream_name.has_value());
+	CHECK(LinkState::from_json("{\"batteryLevel\":50}", s)); // app antigo: ausente
+	CHECK(!s.bsp_stream_name.has_value());
+	CHECK(LinkState::from_json("{\"bspStreamName\":null}", s)); // BSP desligado
+	CHECK(!s.bsp_stream_name.has_value());
+	CHECK(LinkState::from_json("{\"bspStreamName\":\"  \\t \"}", s)); // so espacos = desligado
+	CHECK(!s.bsp_stream_name.has_value());
+	CHECK(LinkState::from_json("{\"bspStreamName\":7}", s)); // tipo errado = desligado
+	CHECK(!s.bsp_stream_name.has_value());
+	CHECK(LinkState::from_json("{\"bspStreamName\":\" Galaxy A51 \"}", s)); // guardado como veio (o tally normaliza)
+	CHECK_EQ(*s.bsp_stream_name, " Galaxy A51 ");
+}
+
+TEST(state_video_output_bsp_or_ndi)
+{
+	LinkState s;
+	CHECK(LinkState::from_json("{}", s));
+	CHECK(!s.has_video_output()); // os dois desligados: o dock mantem "NDI desligado"
+	CHECK(LinkState::from_json("{\"bspStreamName\":\"Scorpio\"}", s));
+	CHECK(s.has_video_output()); // so o BSP basta (NDI desligado)
+	CHECK(LinkState::from_json("{\"ndiStreamName\":\"Scorpio\"}", s));
+	CHECK(s.has_video_output());
+	CHECK(LinkState::from_json("{\"ndiStreamName\":\"A\",\"bspStreamName\":\"B\"}", s));
+	CHECK(s.has_video_output());
 }
 
 TEST(state_wifi_telemetry_optional_and_clamped)

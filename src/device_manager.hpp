@@ -26,7 +26,7 @@ namespace bdsm_qt {
 struct Device {
 	std::string key;
 	bdsm::Endpoint ep;
-	std::string mapping;       // fonte NDI do OBS escolhida manualmente ("" = automatico)
+	std::string mapping;       // fonte do OBS (BSP ou NDI) escolhida manualmente para o tally ("" = automatico)
 	ConnStatus status = ConnStatus::Disconnected;
 	QString detail;
 	QString pairCode;
@@ -37,6 +37,8 @@ struct Device {
 
 	QString displayName() const;
 	std::optional<std::string> ndiStreamName() const { return state ? state->ndi_stream_name : std::nullopt; }
+	// Nome da fonte BSP com o BSP do celular no ar (LinkState.bspStreamName); nullopt = desligado/app antigo.
+	std::optional<std::string> bspStreamName() const { return state ? state->bsp_stream_name : std::nullopt; }
 };
 
 // Credenciais do pareamento do Link reaproveitadas pelo BSP (secao 4.1: HELLO com prova HMAC do token).
@@ -87,7 +89,7 @@ public:
 
 signals:
 	void changed();                                  // algo mudou na lista/estado (coalescido pela UI)
-	void tallyInputsChanged();                       // ndiStreamName/mapeamento mudou: recalcular tally
+	void tallyInputsChanged();                       // ndiStreamName/bspStreamName/mapeamento mudou: recalcular tally
 	void notice(const QString &message, bool warning); // alerta (bateria baixa, revogado...)
 	void logMessage(const QString &message);
 

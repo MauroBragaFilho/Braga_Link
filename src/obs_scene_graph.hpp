@@ -22,6 +22,8 @@ public:
 	std::vector<std::string> scene_sources(const std::string &scene) override;
 	bool is_scene(const std::string &source) override;
 	std::optional<std::string> ndi_name_of(const std::string &source) override;
+	// Settings `device`/`link_key`/`link_device` de uma fonte `bdsm_bsp_source` (tally automatico do BSP).
+	std::optional<bdsm::BspTallySettings> bsp_settings_of(const std::string &source) override;
 	// Transicao em andamento no canal de saida 0 (a "fonte" de transicao do OBS) e a cena de ORIGEM (lado A).
 	bool transition_active() override;
 	std::optional<std::string> transition_from_scene() override;

@@ -18,6 +18,9 @@ struct LinkState {
 	std::string microphone = "--";
 	bool is_recording = false;
 	std::optional<std::string> ndi_stream_name; // sem valor = NDI desligado
+	// Nome da fonte BSP com o BSP do celular no ar: o mesmo que esta entre parenteses na instancia
+	// mDNS `_bsp._tcp` ("BDSM (<bspStreamName>)"). Sem valor = BSP desligado ou app antigo (nao envia).
+	std::optional<std::string> bsp_stream_name;
 	std::string tally = "OFF";                  // OFF | PREVIEW | PROGRAM
 	// Intensidade do sinal Wi-Fi do CELULAR (nao e velocidade nem latencia). Ausente = o app nao enviou
 	// (versao antiga) ou o celular nao esta no Wi-Fi: a UI mostra "--", nunca um valor inventado.
@@ -26,6 +29,11 @@ struct LinkState {
 
 	// "BDSM (<ndiStreamName>)" ou nullopt com o NDI desligado.
 	std::optional<std::string> ndi_source_name() const;
+
+	// Alguma saida de video do celular no ar (BSP ou NDI)? Decide o "Disponivel" do cartao do dock
+	// (celular conectado): o BSP basta, sem exigir o NDI nem o DistroAV. Com os dois desligados o cartao
+	// continua mostrando "NDI desligado" (comportamento anterior).
+	bool has_video_output() const { return bsp_stream_name.has_value() || ndi_stream_name.has_value(); }
 
 	// Primeiro quadro "vazio" (o coletor do app ainda nao preencheu a telemetria):
 	// fonte "--" e bateria 0. O gerenciador ignora esses quadros (como o script Python).

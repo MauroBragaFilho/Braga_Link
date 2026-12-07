@@ -5,14 +5,17 @@
 // Verificado no codigo do DistroAV 6.2.1 (src/ndi-source.cpp): id "ndi_source", chave
 // "ndi_source_name". O nosso celular anuncia "BDSM (<ndiStreamName>)".
 //
-// Aqui fica so a DECISAO (reutilizar, adicionar existente ou criar) e os nomes; a parte que
-// fala com o OBS esta em src/obs_ndi_integration.*.
+// Aqui fica so a DECISAO (reutilizar, adicionar existente ou criar); os nomes amigaveis/unicos sao
+// neutros (core/source_naming, tambem usados pelo BSP). A parte que fala com o OBS esta em
+// src/obs_ndi_integration.*.
 #pragma once
 
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
+
+#include "source_naming.hpp" // friendly_source_name, unique_source_name
 
 namespace bdsm {
 
@@ -36,12 +39,6 @@ struct AddPlan {
 	std::string ndi_name;               // "BDSM (<ndiStreamName>)" (valor de ndi_source_name ao criar)
 	std::vector<std::string> in_scenes; // (existente) cenas onde ja esta
 };
-
-// "BDSM - <aparelho>" (aparado, sem caracteres de controle, <= 64 caracteres); "BDSM - Celular" se vazio.
-std::string friendly_source_name(const std::string &device_name);
-
-// `base` se livre; senao "base (2)", "base (3)"... (comparacao exata, como o OBS).
-std::string unique_source_name(const std::string &base, const std::set<std::string> &taken);
 
 // Decide o que fazer ao clicar "Adicionar fonte NDI a cena atual".
 //  - `ndi_sources`: todas as fontes ndi_source do OBS;

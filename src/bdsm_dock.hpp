@@ -1,6 +1,8 @@
 // Dock do OBS (View > Docks > "BDSM Link"): lista compacta dos celulares BDSM com estado, bateria,
-// sinal Wi-Fi, a acao principal "Adicionar ao OBS" e o pareamento. Acoes secundarias (fonte do tally,
-// BSP, esquecer, remover) ficam no menu de cada linha. Detalhes tecnicos nao aparecem na lista.
+// sinal Wi-Fi, a acao principal "Adicionar ao OBS" (fonte BSP, sem depender do NDI nem do DistroAV),
+// a secundaria "+ NDI" (fonte NDI via DistroAV) e o pareamento. O resto (fonte do tally, estado do BSP,
+// como instalar o DistroAV, esquecer, remover) fica no menu de cada linha. Detalhes tecnicos nao
+// aparecem na lista.
 #pragma once
 
 #include <QFrame>
@@ -103,7 +105,7 @@ private:
 	QLabel *dot_, *name_, *tally_, *status_, *batteryText_, *wifiText_, *hint_;
 	BatteryGauge *battery_;
 	SignalBars *wifi_;
-	QPushButton *addNdi_, *pair_;
+	QPushButton *addBsp_, *addNdi_, *pair_;
 	QToolButton *more_;
 	QMenu *menu_;
 
@@ -113,9 +115,7 @@ private:
 	QString mapping_;
 	bool distroav_ = true;
 	bool canForget_ = false;
-	bool canAddBsp_ = true;
 	QString bspLine_;
-	QString bspTip_;
 	QString lastSig_;
 };
 

@@ -246,7 +246,7 @@ TEST(bsp_crypto_reference_matches_system)
 	if (!sys)
 		return; // fora do Windows nao ha implementacao do sistema para comparar
 	auto ref = make_reference_crypto();
-	Bytes data(777);
+	Bytes data(1200); // >= o maior `len` do laco do AES-GCM abaixo (antes 777: lia alem do buffer e falhava/caia as vezes)
 	for (size_t i = 0; i < data.size(); ++i)
 		data[i] = (uint8_t)(i * 31 + 7);
 	CHECK(ref->sha256(data.data(), data.size()) == sys->sha256(data.data(), data.size()));

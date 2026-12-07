@@ -36,6 +36,8 @@ add_library(
   pairing_proto.hpp
   secret_store.cpp
   secret_store.hpp
+  source_naming.cpp
+  source_naming.hpp
   tally.cpp
   tally.hpp
   util.cpp

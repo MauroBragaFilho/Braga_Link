@@ -85,6 +85,10 @@ bool LinkState::from_json(const std::string &text, LinkState &out, std::string *
 	const Json *ndi = j.find("ndiStreamName");
 	if (ndi && ndi->is_string() && has_non_space(ndi->str))
 		s.ndi_stream_name = ndi->str;
+	// Opcional (apps antigos nao mandam); null, nao-string ou so espacos = BSP desligado.
+	const Json *bsp = j.find("bspStreamName");
+	if (bsp && bsp->is_string() && has_non_space(bsp->str))
+		s.bsp_stream_name = bsp->str;
 	std::string t = upper_ascii(as_str(j.find("tally"), "OFF"));
 	s.tally = (t == "PREVIEW" || t == "PROGRAM" || t == "OFF") ? t : "OFF";
 	// Telemetria opcional de Wi-Fi: ausente/invalida => sem valor (compativel com apps antigos).

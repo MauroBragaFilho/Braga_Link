@@ -12,10 +12,10 @@ Extensão de verdade para o **OBS Studio 32.x**: um plugin C++17/Qt6 que adicion
   **verde = PRÉVIA (Preview)**, cinza = **FORA** (sempre com cor E texto). O plugin também **envia** o `TALLY_UPDATE` ao celular
   (só quando muda), considerando cenas aninhadas, grupos, itens ocultos e o Modo Estúdio;
 - botões **Parear / Esquecer / Remover** por celular e **Procurar na rede (mDNS)**;
-- **integração com o DistroAV** (plugin NDI do OBS): indicador "DistroAV instalado?" e o botão
-  **"Adicionar fonte NDI à cena atual"**, que cria (ou reutiliza, sem duplicar) a fonte NDI do celular e já vincula o tally;
+- **integração com o DistroAV** (plugin NDI do OBS): indicador "DistroAV instalado?" e o botão secundário
+  **"+ NDI"**, que cria (ou reutiliza, sem duplicar) a fonte NDI do celular e já vincula o tally;
 - indicador global **"x celulares NO AR"** no topo do dock;
-- **fonte `BDSM (BSP)`** (nova): recebe **vídeo H.264 + áudio AAC** do celular pelo protocolo próprio **BSP v2** (descoberta mDNS, controle TCP, mídia RTP/UDP cifrada com AES-128-GCM), decodifica com o FFmpeg que o próprio OBS já traz e entrega ao OBS como fonte assíncrona de vídeo e áudio. **Não precisa de DistroAV nem de NDI.** O dock cria a fonte com um botão e mostra o estado do BSP por celular (Desligado / Aguardando / Recebendo, RTT, perda, bitrate). Veja a seção "Fonte BSP" abaixo.
+- **fonte `BDSM (BSP)`** (nova): recebe **vídeo H.264 + áudio AAC** do celular pelo protocolo próprio **BSP v2** (descoberta mDNS, controle TCP, mídia RTP/UDP cifrada com AES-128-GCM), decodifica com o FFmpeg que o próprio OBS já traz e entrega ao OBS como fonte assíncrona de vídeo e áudio. **Não precisa de DistroAV nem de NDI.** O dock cria a fonte com o botão principal **"Adicionar ao OBS"**, o tally acompanha a fonte BSP sozinho, e o dock mostra o estado do BSP por celular (Desligado / Aguardando / Recebendo, RTT, perda, bitrate). Veja a seção "Fonte BSP" abaixo.
 
 O pareamento usa o protocolo de consentimento duplo do app (código de 4 dígitos nos dois lados,
 aprovação no celular). Detalhes do protocolo: [`../.docs/BDSM_PLUGIN_OBS.md`](../.docs/BDSM_PLUGIN_OBS.md) seções 5 e 6.
@@ -30,10 +30,10 @@ não tem MSVC/Qt e nada foi instalado. O que foi (e o que não foi) verificado:
 
 | Parte | Situação |
 | :-- | :-- |
-| **Lógica pura** (`core/`: JSON, LinkState, tally, WebSocket RFC 6455, SHA-1/base64, pareamento, mDNS, backoff, armazenamento/DPAPI) | **Compilada e testada localmente** com g++ (MSYS2/UCRT64, `-Wall -Wextra -Wpedantic`, sem avisos): **183 testes passaram** com g++ e com MSVC 19.44 (79 anteriores + 104 do BSP: JSON de controle, HMAC/HKDF/AES-GCM com vetores oficiais, RTP, H.264/HEVC/AAC/Opus, reordenação, jitter buffer, sincronismo A/V, máquina de estados, retorno binário, NACK por prazo, FEC XOR, tendência do atraso, fuzz e capturas reais do simulador), inclusive DPAPI e CNG (`bcrypt`) reais do Windows. Além disso, `tools/run-bsp-e2e.sh` roda o `core/` contra o simulador da fonte em loopback (controle TCP + RTP/UDP + AEAD + perda/reordenação/duplicatas, com e sem NACK/FEC): **7 cenários OK**. |
+| **Lógica pura** (`core/`: JSON, LinkState, tally, WebSocket RFC 6455, SHA-1/base64, pareamento, mDNS, backoff, armazenamento/DPAPI) | **Compilada e testada localmente** com g++ (MSYS2/UCRT64, `-Wall -Wextra -Wpedantic`, sem avisos): **197 testes passaram** com g++ e com MSVC 19.44 (79 anteriores + 104 do BSP: JSON de controle, HMAC/HKDF/AES-GCM com vetores oficiais, RTP, H.264/HEVC/AAC/Opus, reordenação, jitter buffer, sincronismo A/V, máquina de estados, retorno binário, NACK por prazo, FEC XOR, tendência do atraso, fuzz e capturas reais do simulador; + 14 da Fase 3: tally automático das fontes BSP, `bspStreamName` do LinkState e nomes de fonte neutros), inclusive DPAPI e CNG (`bcrypt`) reais do Windows. Além disso, `tools/run-bsp-e2e.sh` roda o `core/` contra o simulador da fonte em loopback (controle TCP + RTP/UDP + AEAD + perda/reordenação/duplicatas, com e sem NACK/FEC): **7 cenários OK**. |
 | Chamadas à API do OBS (`obs_scene_graph.cpp`, `obs_ndi_integration.cpp` [criar/reutilizar fonte `ndi_source`, detectar o DistroAV, transição], registro do módulo e do dock, callbacks do frontend) | **Só verificadas por sintaxe** (`g++ -fsyntax-only -Wall -Wextra`, sem avisos) contra os headers oficiais do OBS **32.2.2** baixados do GitHub (`libobs` + `frontend/api`, com um `obsconfig.h` de mentira). Não foram linkadas nem executadas. |
 | Camada Qt (`link_connection`, `device_manager`, `bdsm_dock`, `mdns_discovery`, `tally_controller`, `plugin-main`) | **Nunca compilada** (não há Qt no PC). Revisão estática manual apenas. |
-| **Camada Qt/OBS/FFmpeg do BSP** (`src/bsp_*.cpp`, `obs_bsp_integration.cpp`, mudanças no dock/`plugin-main`/`device_manager`) | **Nunca compilada nem linkada nem executada.** Verificada por sintaxe com `g++ -fsyntax-only -Wall -Wextra -Wpedantic` contra os headers **reais** do OBS 32.2.2, do **FFmpeg n8.1.2** (obs-deps 2026-07-15) e do **Qt 6.11.1** (obs-deps-qt6): **sem erros e sem avisos** (`tools/syntax-check.sh`). Isso não substitui o MSVC: ver "Riscos do BSP". |
+| **Camada Qt/OBS/FFmpeg do BSP** (`src/bsp_*.cpp`, `obs_bsp_integration.cpp`, mudanças no dock/`plugin-main`/`device_manager`) | **Nunca compilada nem linkada nem executada.** Verificada por sintaxe com `g++ -fsyntax-only -Wall -Wextra -Wpedantic` contra os headers **reais** do OBS 32.2.2, do **FFmpeg n8.1.2** (obs-deps 2026-07-15) e do **Qt 6.11.1** (obs-deps-qt6): **sem erros e sem avisos** (`tools/syntax-check.sh`). Isso não substitui o MSVC: ver "Riscos do BSP". As mudanças da Fase 3 em `bdsm_dock`, `device_manager` e `obs_scene_graph` (tally automático do BSP, botão principal do BSP) **não** passaram por essa verificação (sem o cache de headers na máquina): só revisão manual; o primeiro compilador delas é o CI. |
 | CMake/presets do template com OBS 32.2.2, workflow, **instalador Inno Setup (incluindo a página de pré-requisitos em Pascal Script)** | **Nunca executados** (nem o Inno Setup existe neste PC). |
 | Integração com o DistroAV real (`ndi_source`/`ndi_source_name`) | **Conferida no código-fonte do DistroAV 6.2.1** (leitura), **não testada** com o DistroAV instalado. |
 | Teste no OBS real, com celular real | **Pendente** (ver o checklist no final). |
@@ -137,13 +137,14 @@ Formato legado (não recomendado): a DLL em `Program Files\obs-studio\obs-plugin
 
 ## Usar o dock
 
-1. No celular, abra o app BDSM (LinkServer ligado, **NDI ligado**). No dock, digite o **IP** (ex.: `192.168.0.20` ou
+1. No celular, abra o app BDSM (LinkServer ligado e o **BSP** ou o **NDI** ligado). No dock, digite o **IP** (ex.: `192.168.0.20` ou
    `192.168.0.20:8080`) e clique **Adicionar**, ou clique **Procurar na rede (mDNS)**.
 2. Clique **Parear**. O dock mostra um **código de 4 dígitos** e o celular mostra um diálogo com o mesmo código:
    **confira que são iguais** e aprove no celular (o pedido expira em 90 s).
 3. Conectado: o cartão mostra bateria, lente, fonte, FPS, REC e o nome do NDI, atualizados a ~2 Hz.
-4. **Adicionar a fonte NDI no OBS.** Cada cartão mostra **"DistroAV: instalado / não encontrado"** e o estado da fonte
-   NDI daquele celular. O botão **"Adicionar fonte NDI à cena atual"**:
+4. **Adicionar a fonte no OBS.** A ação principal do cartão, **"Adicionar ao OBS"**, cria a fonte **BSP** (sem NDI nem
+   DistroAV; ver "Fonte BSP" abaixo). O cartão fica **Disponível** (verde) com o BSP **ou** o NDI ligado no celular; com os
+   dois desligados mostra "NDI desligado". O botão secundário **"+ NDI"**:
    - **cria** a fonte "NDI Source" do DistroAV chamada `BDSM - <aparelho>` com o nome NDI `BDSM (<nome do NDI>)`
      (o que o celular anuncia) e a coloca na **cena atual** (no **Modo Estúdio**, na cena em **preview**, que é a que
      você está editando). Se o nome já estiver em uso, vira `BDSM - <aparelho> (2)`;
@@ -152,14 +153,14 @@ Formato legado (não recomendado): a DLL em `Program Files\obs-studio\obs-plugin
      **reutiliza** (a mesma fonte entra na cena atual; nada é duplicado). Se já está na cena atual, o botão fica
      desabilitado;
    - **registra sozinho o mapeamento** celular → fonte do OBS (o mesmo do seletor "Fonte NDI do OBS") para o tally;
-   - se o DistroAV **não** estiver carregado, o botão fica **desabilitado** com a explicação e aparece **"Como instalar o
-     DistroAV"** (abre a página de instalação no navegador).
+   - se o DistroAV **não** estiver carregado, só o **"+ NDI"** fica **desabilitado** (a explicação está na dica do botão) e
+     o menu ⋮ mostra **"Como instalar o DistroAV"** (abre a página de instalação no navegador). O BSP não é afetado.
    O tamanho/posição da fonte na cena é o padrão do OBS (ajuste como qualquer fonte).
 5. **Tally** (retorno ao celular, **só quando muda** e **reenviado ao reconectar**). Por celular o dock mostra **cor e
    texto**: vermelho **NO AR**, verde **PRÉVIA**, cinza **FORA**; no topo, **"x celulares NO AR"**. O plugin descobre qual
-   fonte do OBS é o celular casando a fonte NDI do DistroAV (`ndi_source_name`, ex.: `BDSM (Galaxy S20 FE)`) com o
-   `ndiStreamName` que o celular publica; se não casar, escolha a fonte no seletor **Fonte NDI do OBS** (mapeamento manual
-   salvo por celular, tem prioridade). Regras:
+   fonte do OBS é o celular casando a fonte **BSP** (ver "Fonte BSP > Como usar", item 4) ou a fonte NDI do DistroAV
+   (`ndi_source_name`, ex.: `BDSM (Galaxy S20 FE)`) com o `ndiStreamName` que o celular publica; se não casar, escolha a
+   fonte no menu ⋮ > **Fonte do OBS para o tally** (mapeamento manual salvo por celular, tem prioridade). Regras:
    - **PROGRAM > PREVIEW > OFF.** Uma cena "conta" se a fonte estiver **visível**, mesmo dentro de **cena aninhada** ou
      **grupo**; item **oculto** não conta. **PREVIEW só existe no Modo Estúdio** (a cena em preview).
    - **Transição em andamento** (Fade, Stinger etc.): quem está na cena de **origem** continua **NO AR** até a transição
@@ -193,9 +194,9 @@ Ela implementa o **receptor** do **BSP v2 (Braga Stream Protocol)**, cuja especi
 ### Como usar
 
 1. **Pareie** o celular no dock (o BSP usa o mesmo token; ele não trafega: só uma prova HMAC). Celular e PC na mesma rede.
-2. No cartão do celular, clique **"Adicionar fonte BSP à cena atual"**: cria a fonte `BSP - <aparelho>` (ou **reutiliza** a existente, sem duplicar; se já estiver na cena, o botão fica desabilitado e o cartão diz onde ela está). Também dá para criar manualmente: *Fontes > + > BDSM (BSP)*.
+2. No cartão do celular, clique **"Adicionar ao OBS"** (o botão principal, vermelho): cria a fonte `BSP - <aparelho>` (ou **reutiliza** a existente, sem duplicar; se já estiver na cena, o botão fica desabilitado e o cartão diz onde ela está). Também dá para criar manualmente: *Fontes > + > BDSM (BSP)*.
 3. Propriedades da fonte: **Celular** (lista dos celulares `_bsp._tcp` achados, pelo nome), **Endereço manual** (opcional; tem prioridade), **Latência** (*baixa latência* mín. 40 ms, *equilibrado* 80 ms [padrão], *estável* 150 ms), botão **Reconectar agora** e o texto **Estado** (Procurando, Conectando, Autenticando, Conectado, Recebendo 1920x1080 a 30 fps..., SEM SINAL, Reconectando em N s e o motivo).
-4. O cartão do dock mostra **BSP: Desligado** (não há fonte BSP do celular), **Aguardando** (fonte existe, sem vídeo) ou **Recebendo | RTT | perda | Mbps | resolução**. Se o celular ainda não tinha mapeamento de tally, a fonte BSP vira o mapeamento (o tally passa a valer para ela).
+4. O cartão do dock mostra **BSP: Desligado** (não há fonte BSP do celular), **Aguardando** (fonte existe, sem vídeo) ou **Recebendo | RTT | perda | Mbps | resolução**. **Tally automático da fonte BSP** (sem NDI; regra completa em `core/tally.hpp`): a fonte criada pelo dock guarda a chave do celular no Link (`link_key` = `IP:porta`) e casa só com aquele celular, enquanto o **Celular** da fonte não for trocado; uma fonte criada pelo painel do OBS (ou com o Celular trocado) casa pelo nome `BDSM (<bspStreamName>)` que o celular publica no LinkState, **só se um único celular da lista usar aquele nome** (dois com o mesmo nome: nenhum acende; use o mapeamento manual). O mapeamento manual continua tendo prioridade; se o celular ainda não tinha um, a fonte BSP vira o mapeamento (como antes).
 5. O atraso de reprodução é `max(alvo adaptativo, latencyMs do WELCOME)`, com alvo `max(mínimo do preset, 2 x jitter + 5 ms)` limitado a [40, 250] ms (sobe na hora, desce no máximo 10 ms/s). **O `latencyMs` do WELCOME é um piso**: com a fonte anunciando 80 ms, o preset "baixa latência" não passa de 80 ms.
 6. **Sem quadros por mais de 2 s**: "SEM SINAL" (o vídeo é desativado: a fonte fica vazia, e o texto de Estado explica). Se a sessão continua viva mas sem mídia por 8 s (e o celular não mandou STOP), reconecta com recuo exponencial de **1 a 15 s**. `ERROR AUTH`/não pareado: tenta de novo só a cada 15 s.
 7. Ao fechar o OBS ou apagar a fonte, o plugin envia BYE, fecha os sockets e **junta a thread de mídia** antes de liberar a fonte (`detach()` sob mutex impede que a thread toque numa fonte já destruída; `OBS_FRONTEND_EVENT_EXIT` e `obs_module_unload` encerram todas as sessões).
@@ -269,10 +270,10 @@ Fase 2 (2026-12-07): o receptor anuncia `nack=true`/`fec=true`, pede retransmiss
 | "Aprovado, mas o token não foi entregue" | O token só é entregue uma vez; clique **Parear de novo**. |
 | Fica "Desconectado... nova tentativa em N s" | Reconexão automática com backoff 1, 2, 4... até 30 s. O app pode estar fechado ou o aparelho em modo de economia de energia. |
 | Voltou a "Não pareado" sozinho | O operador revogou o acesso (fechamento WS 1008 / HTTP 401). Pareie de novo. |
-| Tally sempre FORA | O NDI está ligado no celular? A fonte do DistroAV existe e está **visível** na cena do Programa? O nome da fonte NDI no OBS é `MÁQUINA (nome)`? Senão, use o seletor **Fonte NDI do OBS** no cartão. Prévia exige Modo Estúdio. |
+| Tally sempre FORA | Fonte BSP: foi criada pelo dock ("Adicionar ao OBS")? Senão, o celular publica o `bspStreamName` (app atualizado, BSP ligado) e não há outro celular com o mesmo nome na lista? Fonte NDI: o NDI está ligado no celular? A fonte do DistroAV existe e está **visível** na cena do Programa? O nome da fonte NDI no OBS é `MÁQUINA (nome)`? Senão, use o seletor **Fonte NDI do OBS** no cartão. Prévia exige Modo Estúdio. |
 | O seletor de fonte NDI está vazio | DistroAV não instalado ou nenhuma fonte "NDI Source" criada no OBS. Use **Adicionar fonte NDI à cena atual**. |
 | Cartão diz "DistroAV: não encontrado" | O DistroAV precisa estar **instalado e carregado**: ele não carrega sem o **NDI Runtime** (<https://ndi.video/tools/>). Veja o log do OBS (procure `[distroav]`), instale o runtime e **reinicie o OBS**. O botão "Como instalar o DistroAV" abre o guia oficial. |
-| O botão "Adicionar fonte NDI" está desabilitado | Sem DistroAV; ou o NDI está desligado no celular (sem `ndiStreamName`); ou a fonte já está na cena atual (o cartão diz qual). |
+| O botão "+ NDI" está desabilitado | Sem DistroAV; ou o NDI está desligado no celular (sem `ndiStreamName`); ou a fonte já está na cena atual (o cartão diz qual). |
 | A fonte foi criada mas está sem vídeo | Confira em *Propriedades* da fonte (DistroAV) se o nome NDI aparece na lista (celular e PC na mesma rede, NDI ligado, firewall/mDNS liberados). O nome criado é `BDSM (<nome>)`; se o NDI do seu celular anuncia outra máquina, escolha a fonte certa na lista do DistroAV (o tally continua casando pelo "(nome)"). |
 | Tally "preso" em PRÉVIA durante um fade | É o esperado: o destino só vira NO AR quando a transição termina (ver "Usar o dock", item 5). |
 | "Procurar na rede" não acha nada | O app registra `_bdsm._tcp` por NSD; redes que bloqueiam multicast/mDNS (guest Wi-Fi, alguns roteadores) não funcionam. Digite o IP. |
@@ -292,11 +293,12 @@ Fase 2 (2026-12-07): o receptor anuncia `nack=true`/`fec=true`, pede retransmiss
 
   CMakeLists.txt  CMakePresets.json  buildspec.json   (template oficial adaptado)
   cmake/  .github/scripts/                              (template oficial)
-  core/        lógica pura, só std (sem OBS, sem Qt): json, link_state, tally, ndi_link (decisão de
-               criar/reutilizar a fonte DistroAV), ws_codec, pairing_proto, mdns, secret_store (DPAPI),
-               util (backoff, endpoint)
-  tests/       166 testes (mini-framework próprio, sem dependências): casos do Python (tally, LinkState,
-               backoff, WebSocket, mDNS, storage) + transição do tally + integração DistroAV (ndi_link)
+  core/        lógica pura, só std (sem OBS, sem Qt): json, link_state, tally (NDI e BSP), ndi_link (decisão
+               de criar/reutilizar a fonte DistroAV), source_naming (nomes de fonte neutros, usados pelo BSP e
+               pelo NDI), ws_codec, pairing_proto, mdns, secret_store (DPAPI), util (backoff, endpoint)
+  tests/       197 testes (mini-framework próprio, sem dependências): casos do Python (tally, LinkState,
+               backoff, WebSocket, mDNS, storage) + transição do tally + tally automático do BSP +
+               integração DistroAV (ndi_link) + nomes de fonte (source_naming)
                + BSP (crypto, proto, rtp, depack, jitter, pipeline com capturas reais, session, fuzz)
   src/         camada Qt/OBS: plugin-main, bdsm_dock, device_manager, link_connection,
                mdns_discovery, obs_scene_graph, obs_ndi_integration, tally_controller

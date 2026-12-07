@@ -251,15 +251,18 @@ DeviceCard::DeviceCard(const std::string &key, QWidget *parent) : QFrame(parent)
 	info->addWidget(wifiText_, 0);
 	root->addLayout(info);
 
-	// Linha 3: acao principal e pareamento
+	// Linha 3: acao principal (fonte BSP), fonte NDI (secundaria, via DistroAV) e pareamento
 	auto *actions = new QHBoxLayout;
 	actions->setSpacing(6);
-	addNdi_ = new QPushButton(tr_("BdsmLink.AddToObs"), this);
-	addNdi_->setObjectName(QStringLiteral("primary"));
+	addBsp_ = new QPushButton(tr_("BdsmLink.AddToObs"), this);
+	addBsp_->setObjectName(QStringLiteral("primary"));
+	addBsp_->setCursor(Qt::PointingHandCursor);
+	addNdi_ = new QPushButton(tr_("BdsmLink.AddNdiShort"), this);
 	addNdi_->setCursor(Qt::PointingHandCursor);
 	pair_ = new QPushButton(tr_("BdsmLink.Pair"), this);
 	pair_->setCursor(Qt::PointingHandCursor);
-	actions->addWidget(addNdi_, 1);
+	actions->addWidget(addBsp_, 1);
+	actions->addWidget(addNdi_, 0);
 	actions->addWidget(pair_, 0);
 	root->addLayout(actions);
 
@@ -270,6 +273,7 @@ DeviceCard::DeviceCard(const std::string &key, QWidget *parent) : QFrame(parent)
 	hint_->hide();
 	root->addWidget(hint_);
 
+	connect(addBsp_, &QPushButton::clicked, this, [this] { emit addBspClicked(key_); });
 	connect(addNdi_, &QPushButton::clicked, this, [this] { emit addNdiClicked(key_); });
 	connect(pair_, &QPushButton::clicked, this, [this] { emit pairClicked(key_); });
 	connect(menu_, &QMenu::aboutToShow, this, [this] { rebuildMenu(); });
@@ -293,16 +297,12 @@ void DeviceCard::rebuildMenu()
 	if (!mapping_.isEmpty() && !ndiNames_.contains(mapping_))
 		addChoice(tr_("BdsmLink.NdiMissing").arg(mapping_), mapping_);
 
-	// BSP (protocolo proprio)
+	// Estado do BSP (adicionar a fonte BSP e a acao principal do cartao)
 	menu_->addSeparator();
 	QAction *bspInfo = menu_->addAction(bspLine_);
 	bspInfo->setEnabled(false);
-	QAction *bspAdd = menu_->addAction(tr_("BdsmLink.Menu.AddBsp"));
-	bspAdd->setEnabled(canAddBsp_);
-	bspAdd->setToolTip(bspTip_);
-	connect(bspAdd, &QAction::triggered, this, [this] { emit addBspClicked(key_); });
 
-	if (!distroav_) {
+	if (!distroav_) { // so para o botao "+ NDI": o BSP nao precisa do DistroAV
 		QAction *how = menu_->addAction(tr_("BdsmLink.HowToInstallDistroAV"));
 		connect(how, &QAction::triggered, this, [this] { emit howToClicked(); });
 	}
@@ -350,14 +350,15 @@ void DeviceCard::update(const Device &d, const QStringList &ndiNames, const NdiC
 
 	// ---- estado em linguagem simples (o detalhe tecnico fica so no tooltip)
 	const bool connected = d.status == ConnStatus::Connected;
-	const bool ndiOn = d.state && d.state->ndi_stream_name.has_value();
+	// BSP ou NDI no ar: "Disponivel" (o BSP sozinho basta). Sem nenhum dos dois: "NDI desligado", como antes.
+	const bool videoOn = d.state && d.state->has_video_output();
 	const bool paired = d.status == ConnStatus::Connected || d.status == ConnStatus::Connecting ||
 			    d.status == ConnStatus::Disconnected;
 	QString stateText, hintText;
 	const char *tone = kGrey;
 	switch (d.status) {
 	case ConnStatus::Connected:
-		if (ndiOn) {
+		if (videoOn) {
 			stateText = tr_("BdsmLink.State.Available");
 			tone = kGreen;
 		} else {
@@ -440,30 +441,37 @@ void DeviceCard::update(const Device &d, const QStringList &ndiNames, const NdiC
 		wifiText_->setToolTip(tr_("BdsmLink.Telemetry.Unavailable"));
 	}
 
-	// ---- acao principal: Adicionar ao OBS (NDI via DistroAV)
+	// ---- acao principal: Adicionar ao OBS pela fonte BSP (nao depende do NDI nem do DistroAV). Mesma regra
+	// do antigo item do menu: so fica desabilitada quando a fonte ja esta na cena alvo (nada a duplicar).
+	const bool bspInScene = bsp.plan.action == bdsm::bsp::BspAddAction::AlreadyInScene;
+	const QString bsrc = QString::fromStdString(bsp.plan.source_name);
+	addBsp_->setText(bspInScene ? tr_("BdsmLink.Added") : tr_("BdsmLink.AddToObs"));
+	addBsp_->setEnabled(!bspInScene);
+	addBsp_->setToolTip(bspInScene ? tr_("BdsmLink.Bsp.InScene").arg(bsrc, bsp.targetScene)
+				       : tr_("BdsmLink.AddBspSourceTip").arg(bsp.targetScene));
+
+	// ---- secundaria: fonte NDI via DistroAV (o aviso do DistroAV vale so para este botao)
 	const bdsm::AddPlan &plan = ndiInfo.plan;
 	const QString src = QString::fromStdString(plan.source_name);
-	QString btnText = tr_("BdsmLink.AddToObs");
-	QString btnTip;
-	bool canAdd = false;
+	QString ndiText = tr_("BdsmLink.AddNdiShort");
+	QString ndiTip;
+	bool canAddNdi = false;
 	if (ndiInfo.distroav && plan.action == bdsm::AddAction::AlreadyInScene) {
-		btnText = tr_("BdsmLink.Added");
-		btnTip = tr_("BdsmLink.SourceInScene").arg(src, ndiInfo.targetScene);
+		ndiText = tr_("BdsmLink.NdiAdded");
+		ndiTip = tr_("BdsmLink.SourceInScene").arg(src, ndiInfo.targetScene);
 	} else if (!connected) {
-		btnText = tr_("BdsmLink.Unavailable");
-		btnTip = hintText;
+		ndiTip = hintText.isEmpty() ? tr_("BdsmLink.Unavailable") : hintText;
 	} else if (!ndiInfo.distroav) {
-		btnTip = tr_("BdsmLink.DistroMissingHelp");
-		hintText = tr_("BdsmLink.DistroMissingShort");
+		ndiTip = tr_("BdsmLink.DistroMissingHelp");
 	} else if (plan.action == bdsm::AddAction::NoNdiName) {
-		btnTip = tr_("BdsmLink.NdiOffHelp");
+		ndiTip = tr_("BdsmLink.NdiOffHelp");
 	} else {
-		canAdd = true; // AddExisting ou CreateNew
-		btnTip = tr_("BdsmLink.AddNdiSourceTip").arg(ndiInfo.targetScene);
+		canAddNdi = true; // AddExisting ou CreateNew
+		ndiTip = tr_("BdsmLink.AddNdiSourceTip").arg(ndiInfo.targetScene);
 	}
-	addNdi_->setText(btnText);
-	addNdi_->setEnabled(canAdd);
-	addNdi_->setToolTip(btnTip);
+	addNdi_->setText(ndiText);
+	addNdi_->setEnabled(canAddNdi);
+	addNdi_->setToolTip(ndiTip);
 	hint_->setText(hintText);
 	hint_->setVisible(!hintText.isEmpty());
 
@@ -496,10 +504,6 @@ void DeviceCard::update(const Device &d, const QStringList &ndiNames, const NdiC
 		bspLine_ = tr_("BdsmLink.Bsp.Off");
 		break;
 	}
-	canAddBsp_ = bsp.plan.action != bdsm::bsp::BspAddAction::AlreadyInScene;
-	const QString bsrc = QString::fromStdString(bsp.plan.source_name);
-	bspTip_ = canAddBsp_ ? tr_("BdsmLink.AddBspSourceTip").arg(bsp.targetScene)
-			     : tr_("BdsmLink.Bsp.InScene").arg(bsrc, bsp.targetScene);
 }
 
 // ------------------------------------------------------------------ BdsmDock
@@ -811,6 +815,8 @@ void BdsmDock::onAddBsp(const std::string &key)
 	const QString src = QString::fromStdString(o.source_name);
 	const QString scene = QString::fromStdString(o.target_scene);
 	// Sem mapeamento manual de tally ainda: aponta para esta fonte (o tally usa o nome da fonte do OBS).
+	// A fonte criada agora ja casa sozinha pela `link_key` (core/tally.hpp); o mapeamento continua para a
+	// fonte REAPROVEITADA sem chave quando o app do celular e antigo (sem bspStreamName).
 	if (d->mapping.empty())
 		mgr_->setMapping(key, o.source_name);
 	switch (o.action) {

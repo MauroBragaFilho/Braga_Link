@@ -1,4 +1,5 @@
 // Decisao pura do botao "Adicionar fonte NDI a cena atual" (core/ndi_link).
+// Os nomes amigaveis/unicos sao testados em test_source_naming.cpp.
 #include "minitest.hpp"
 #include "ndi_link.hpp"
 
@@ -6,39 +7,6 @@ using namespace bdsm;
 
 namespace {
 const std::optional<std::string> kA51 = std::string("Galaxy A51");
-}
-
-TEST(friendly_name_basic_and_sanitized)
-{
-	CHECK_EQ(friendly_source_name("Galaxy A51"), "BDSM - Galaxy A51");
-	CHECK_EQ(friendly_source_name("  Galaxy A51 \t\n"), "BDSM - Galaxy A51");
-	CHECK_EQ(friendly_source_name(""), "BDSM - Celular");
-	CHECK_EQ(friendly_source_name("   "), "BDSM - Celular");
-	CHECK_EQ(friendly_source_name("C\xC3\xA2mera \xC3\xA7"), "BDSM - C\xC3\xA2mera \xC3\xA7"); // UTF-8 preservado
-}
-
-TEST(friendly_name_truncates_without_splitting_utf8)
-{
-	std::string longName(70, 'x');
-	CHECK_EQ(friendly_source_name(longName).size(), (size_t)(7 + 64));
-	std::string u; // 40 x "ã" = 80 bytes; o corte em 64 cai no limite de um caractere
-	for (int i = 0; i < 40; ++i)
-		u += "\xC3\xA3";
-	CHECK_EQ(friendly_source_name(u).size(), (size_t)(7 + 64));
-	std::string odd = "a"; // 81 bytes: o byte 64 e o 2o byte de um "ã" -> recua um caractere
-	odd += u;
-	std::string g = friendly_source_name(odd).substr(7);
-	CHECK(g.size() <= 64);
-	CHECK_EQ(g.size(), (size_t)63);
-	CHECK_EQ((unsigned char)g[g.size() - 1], 0xA3u);
-	CHECK_EQ((unsigned char)g[g.size() - 2], 0xC3u); // termina num par completo (sem metade solta)
-}
-
-TEST(unique_name_suffixes)
-{
-	CHECK_EQ(unique_source_name("BDSM - A", {}), "BDSM - A");
-	CHECK_EQ(unique_source_name("BDSM - A", {"BDSM - A"}), "BDSM - A (2)");
-	CHECK_EQ(unique_source_name("BDSM - A", {"BDSM - A", "BDSM - A (2)"}), "BDSM - A (3)");
 }
 
 TEST(plan_no_ndi_name)
