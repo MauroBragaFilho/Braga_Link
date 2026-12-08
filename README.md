@@ -15,7 +15,7 @@ Extensão de verdade para o **OBS Studio 32.x**: um plugin C++17/Qt6 que adicion
 - **integração com o DistroAV** (plugin NDI do OBS): indicador "DistroAV instalado?" e o botão secundário
   **"+ NDI"**, que cria (ou reutiliza, sem duplicar) a fonte NDI do celular e já vincula o tally;
 - indicador global **"x celulares NO AR"** no topo do dock;
-- **fonte `BDSM (BSP)`** (nova): recebe **vídeo H.264 + áudio AAC** do celular pelo protocolo próprio **BSP v2** (descoberta mDNS, controle TCP, mídia RTP/UDP cifrada com AES-128-GCM), decodifica com o FFmpeg que o próprio OBS já traz e entrega ao OBS como fonte assíncrona de vídeo e áudio. **Não precisa de DistroAV nem de NDI.** O dock cria a fonte com o botão principal **"Adicionar ao OBS"**, o tally acompanha a fonte BSP sozinho, e o dock mostra o estado do BSP por celular (Desligado / Aguardando / Recebendo, RTT, perda, bitrate). Veja a seção "Fonte BSP" abaixo.
+- **fonte `BDSM (BSP)`** (nova): recebe **vídeo H.265 (HEVC) ou H.264 + áudio AAC** do celular pelo protocolo próprio **BSP v2** (descoberta mDNS, controle TCP, mídia RTP/UDP cifrada com AES-128-GCM), decodifica com o FFmpeg que o próprio OBS já traz e entrega ao OBS como fonte assíncrona de vídeo e áudio. **Não precisa de DistroAV nem de NDI.** O dock cria a fonte com o botão principal **"Adicionar ao OBS"**, o tally acompanha a fonte BSP sozinho, e o dock mostra o estado do BSP por celular (Desligado / Aguardando / Recebendo, RTT, perda, bitrate). Veja a seção "Fonte BSP" abaixo.
 
 O pareamento usa o protocolo de consentimento duplo do app (código de 4 dígitos nos dois lados,
 aprovação no celular). Detalhes do protocolo: [`../.docs/BDSM_PLUGIN_OBS.md`](../.docs/BDSM_PLUGIN_OBS.md) seções 5 e 6.
@@ -44,15 +44,13 @@ Espere **erros de compilação/link no primeiro run do CI** (ver "Pontos de maio
 
 ## Requisitos
 
-- **OBS Studio 32.x** (Windows x64, Qt6). Alvo de compilação: 32.2.2.
-- **DistroAV** (ex-obs-ndi; versão consultada: **6.2.1**, 24/04/2026) instalado **e carregado**, para o OBS receber o
-  vídeo do celular como fonte NDI. O BDSM Link **não** inclui nem redistribui o DistroAV nem o NDI (licenças): você instala
-  por conta própria. Releases: <https://github.com/DistroAV/DistroAV/releases/latest> · guia:
-  <https://github.com/DistroAV/DistroAV/wiki/1.-Installation> (ou `winget install --exact --id DistroAV.DistroAV`).
-- **NDI Runtime** (NDI Tools / Runtime): <https://ndi.video/tools/>. O DistroAV 6.2.1 lista o NDI Runtime **6.3 ou superior**
-  como requisito. Sem o runtime o DistroAV **não carrega** e a fonte "NDI Source" não existe no OBS.
-- Celular com o app BDSM com o **LinkServer ligado** (padrão), na mesma rede (porta 8080), e o **NDI ligado** no app.
+- **OBS Studio 32.2 ou mais novo** (Windows x64, Qt6; testado também no 33.0.3). Alvo de compilação: 32.2.2.
+- Celular com o app BDSM com o **LinkServer ligado** (padrão), na mesma rede (porta 8080), e o **BSP ligado** no app.
 - **Não** use ao mesmo tempo o script Python `bdsm_link_obs.py` (ver "Migrar do script Python").
+- **Só para o caminho NDI (opcional, botão "+ NDI"):** **DistroAV** (ex-obs-ndi; versão consultada: **6.2.1**, 24/04/2026)
+  instalado **e carregado**, e o **NDI Runtime** 6.3 ou superior (<https://ndi.video/tools/>). O BDSM Link **não** inclui nem
+  redistribui o DistroAV nem o NDI (licenças). Releases: <https://github.com/DistroAV/DistroAV/releases/latest> · guia:
+  <https://github.com/DistroAV/DistroAV/wiki/1.-Installation> (ou `winget install --exact --id DistroAV.DistroAV`).
 
 No caminho NDI, o BDSM Link só faz **telemetria, tally e a criação da fonte**: o vídeo/áudio NDI é recebido pelo DistroAV.
 
@@ -110,12 +108,16 @@ O local antigo (`C:\Program Files\obs-studio\obs-plugins\64bit`) está **obsolet
 ### Com o instalador (recomendado)
 
 1. Baixe `bdsm-link-<versão>-windows-x64-setup.exe` na página de *Releases* (ou nos artefatos do run do CI).
-2. **Feche o OBS Studio** e execute o instalador. Ele pede administrador e instala, por padrão, em
-   `%PROGRAMDATA%\obs-studio\plugins\bdsm-link\` (todos os usuários). O instalador exige administrador: a opção por usuário foi removida, porque o OBS 32 **não carregou** o plugin a partir de `%APPDATA%\obs-studio\plugins` em teste real. Se uma versão antiga instalou lá, esta remove a cópia antiga. (Antes: para instalar **sem administrador**, escolha
-   **"Instalar somente para mim"** (*Install for me only*) na janela inicial: ia para
-   `%APPDATA%\obs-studio\plugins\bdsm-link\`, mas **não funcionou**.)
-3. A página **Pré-requisitos** (só aparece se algo faltar ou o OBS estiver aberto) verifica **OBS Studio**, **DistroAV** e
-   **NDI Runtime** e mostra os links oficiais. É **só um aviso: você pode continuar** e instalar o resto depois.
+2. Execute o instalador. Ele pede administrador e instala sempre em `%PROGRAMDATA%\obs-studio\plugins\bdsm-link\`
+   (todos os usuários; a opção por usuário foi removida porque o OBS 32 **não carregou** o plugin a partir de
+   `%APPDATA%\obs-studio\plugins` em teste real). Ele faz o resto sozinho:
+   - se o **OBS estiver aberto**, pede para você fechá-lo (**Repetir** / **Cancelar**) antes de copiar a DLL; nunca fecha o
+     OBS por conta própria. O desinstalador faz o mesmo;
+   - se uma versão antiga instalou em `%APPDATA%\obs-studio\plugins\bdsm-link`, **apaga essa pasta** e a entrada antiga em
+     *Configurações > Aplicativos*, para só a cópia do `ProgramData` existir.
+3. A página **Pré-requisitos** (só aparece se algo faltar ou o OBS estiver aberto) avisa se o **OBS Studio** não foi encontrado
+   ou se não tem o FFmpeg que a fonte BSP usa (`avcodec-62.dll`, OBS 32.2 ou mais novo). É **só um aviso: você pode
+   continuar**. Para a fonte BSP não é preciso instalar mais nada.
 4. Abra o OBS. O dock aparece em **Exibir > Painéis (Docks) > BDSM Link** (ligue-o se estiver oculto) e pode ser
    arrastado/acoplado onde quiser.
 
@@ -130,7 +132,8 @@ para esquecer tudo.
    precisa de administrador; **não** use `%APPDATA%\obs-studio\plugins\`, que não carregou no teste real). Resultado esperado:
    `...\plugins\bdsm-link\bin\64bit\bdsm-link.dll` e `...\plugins\bdsm-link\data\locale\*.ini`.
    (`ProgramData` é uma pasta oculta: digite o caminho na barra do Explorer.)
-3. Instale o **DistroAV** e o **NDI Runtime** (links em "Requisitos") e abra o OBS.
+3. Apague a cópia antiga em `%APPDATA%\obs-studio\plugins\bdsm-link`, se existir, e abra o OBS. (DistroAV e NDI Runtime só
+   para o caminho NDI opcional; links em "Requisitos".)
 
 Formato legado (não recomendado): a DLL em `Program Files\obs-studio\obs-plugins\64bit` e a pasta `data` em
 `...\obs-studio\data\obs-plugins\bdsm-link` também funciona se copiado à mão.

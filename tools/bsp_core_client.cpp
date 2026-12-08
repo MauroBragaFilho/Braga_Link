@@ -4,8 +4,9 @@
 // jitter buffer, SR, heartbeat/RTT, PLI e REPORT. Nao decodifica o video (confere o Annex-B).
 //
 // Compilar e rodar tudo:  tools/run-bsp-e2e.sh     (sobe o simulador, roda o cliente, confere)
-// Uso direto:  bsp_core_client HOST PORTA TOKEN [segundos=6] [caps=nack,fec | nack | fec | none]
+// Uso direto:  bsp_core_client HOST PORTA TOKEN [segundos=6] [caps=nack,fec | nack | fec | none][,h264only]
 //   caps: o que o cliente anuncia no HELLO (Fase 2); "none" reproduz o receptor da Fase 1 (linha de base).
+//   "h264only" anuncia caps.video=["h264"] (receptor sem HEVC: a fonte HEVC tem de responder ERROR CODEC).
 // Codigo de saida 0 = quadros e audio chegaram sem falha de autenticacao.
 #include <chrono>
 #include <cstdio>
@@ -78,6 +79,7 @@ int main(int argc, char **argv)
 	const std::string caps = argc > 5 ? argv[5] : "nack,fec";
 	const bool want_nack = caps.find("nack") != std::string::npos;
 	const bool want_fec = caps.find("fec") != std::string::npos;
+	const bool h264_only = caps.find("h264only") != std::string::npos;
 #ifdef _WIN32
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -123,6 +125,8 @@ int main(int argc, char **argv)
 	h.udp_port = udp_port;
 	h.caps.nack = want_nack;
 	h.caps.fec = want_fec;
+	if (h264_only)
+		h.caps.video = {"h264"};
 	h.proof = hello_proof(*crypto, kt, h.nonce);
 	std::string hello = build_hello(h);
 	send(tcp, hello.data(), (int)hello.size(), 0);
@@ -165,6 +169,9 @@ int main(int argc, char **argv)
 	std::printf("WELCOME: %dx%d %s aead=%d feedbackPort=%d latencyMs=%d nack=%d fecK=%d\n", welcome.video.width,
 		    welcome.video.height, welcome.video.codec.c_str(), welcome.net.aead ? 1 : 0, welcome.net.feedback_port,
 		    welcome.net.latency_ms, welcome.net.nack ? 1 : 0, welcome.net.fec_k);
+	const bool hevc = video_codec_from(welcome.video.codec) == VideoCodec::Hevc;
+	if (hevc && welcome.video.vps.empty())
+		std::printf("WELCOME HEVC sem vps (o receptor espera os parametros no fluxo)\n");
 
 	if (!welcome.source_proof.empty()) { // prova mutua da fonte (auth.proof)
 		bool good = constant_time_equal(welcome_proof(*crypto, kt, h.nonce, welcome.nonce), welcome.source_proof);
@@ -252,8 +259,11 @@ int main(int argc, char **argv)
 			auto nals = split_annexb(tv.au.data.data(), tv.au.data.size());
 			bool vcl = false;
 			for (const auto &n : nals) {
-				int t = nal_type(NalCodec::H264, n[0]);
-				vcl = vcl || t == 1 || t == 5;
+				// H.264: fatia (1) ou IDR (5); HEVC: tipos VCL 0..31 (cabecalho de 2 bytes)
+				if (hevc)
+					vcl = vcl || (n.size() >= 2 && nal_type(NalCodec::Hevc, n[0]) <= 31);
+				else
+					vcl = vcl || nal_type(NalCodec::H264, n[0]) == 1 || nal_type(NalCodec::H264, n[0]) == 5;
 			}
 			if (!vcl)
 				++bad_au;

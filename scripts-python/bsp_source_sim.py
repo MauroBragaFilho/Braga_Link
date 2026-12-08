@@ -17,6 +17,9 @@ EXEMPLOS
   # sem criptografia, com 3% de perda e jitter de ate 20 ms (reproduzivel)
   python bsp_source_sim.py --token meu-token --no-aead --loss 3 --jitter 20 --seed 7
 
+  # HEVC (libx265 no ffmpeg), empacotado como o app: AP com VPS+SPS+PPS antes do IRAP, FU (RFC 7798)
+  python bsp_source_sim.py --token meu-token --codec hevc
+
   # gerar uma captura binaria deterministica (sem rede) para testes do receptor
   python bsp_source_sim.py --dump-capture ..\\tests\\data --capture-name bsp_capture_aead \\
       --token test-token-0123456789abcdef --frames 45 --width 320 --height 180 --fps 15 \\
@@ -480,6 +483,23 @@ def benchmark_gcm_mbps(packets: int = 150) -> float:
 
 # ================================================================== MIDIA (ffmpeg)
 NAL_SLICE, NAL_IDR, NAL_SEI, NAL_SPS, NAL_PPS, NAL_AUD = 1, 5, 6, 7, 8, 9
+# HEVC (H.265, tabela 7-1): VPS/SPS/PPS, AUD, SEI prefixo/sufixo; IRAP = 16..23; AP/FU da RFC 7798
+H_VPS, H_SPS, H_PPS, H_AUD, H_SEI_PREFIX, H_SEI_SUFFIX = 32, 33, 34, 35, 39, 40
+H_AP, H_FU = 48, 49
+CODECS = ("h264", "hevc")
+
+
+def hevc_type(nal: bytes) -> int:
+    """Tipo do NAL HEVC: 6 bits do primeiro byte do cabecalho de 2 bytes."""
+    return (nal[0] >> 1) & 0x3F
+
+
+def is_param_set(codec: str, nal: bytes) -> bool:
+    return hevc_type(nal) in (H_VPS, H_SPS, H_PPS) if codec == "hevc" else (nal[0] & 0x1F) in (NAL_SPS, NAL_PPS)
+
+
+def is_key_nal(codec: str, nal: bytes) -> bool:
+    return 16 <= hevc_type(nal) <= 23 if codec == "hevc" else (nal[0] & 0x1F) == NAL_IDR
 ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
 
 
@@ -499,15 +519,16 @@ def split_annexb(data: bytes) -> List[bytes]:
 
 class AccessUnit:
     """Um quadro codificado: lista de NALs na ordem em que sao enviados/reconstruidos
-    (em IDR: SPS, PPS e depois o restante) e a pre-computacao do pacote."""
+    (em IDR: SPS, PPS e depois o restante; no HEVC, VPS, SPS, PPS) e a pre-computacao do pacote."""
     __slots__ = ("nals", "key", "units", "annexb", "sha256")
 
-    def __init__(self, nals: List[bytes], sps: bytes, pps: bytes):
-        self.key = any((n[0] & 0x1F) == NAL_IDR for n in nals)
-        rest = [n for n in nals if (n[0] & 0x1F) not in (NAL_SPS, NAL_PPS)] if self.key else list(nals)
+    def __init__(self, nals: List[bytes], params: List[bytes], codec: str = "h264"):
+        self.key = any(is_key_nal(codec, n) for n in nals)
+        rest = [n for n in nals if not is_param_set(codec, n)] if self.key else list(nals)
         if self.key:
-            self.nals = [sps, pps] + rest
-            self.units = [("stap", [sps, pps])] + [("nal", n) for n in rest]
+            # como o app: os conjuntos de parametros agregados num STAP-A (H.264) ou AP (HEVC) antes do IRAP
+            self.nals = list(params) + rest
+            self.units = [("ap" if codec == "hevc" else "stap", list(params))] + [("nal", n) for n in rest]
         else:
             self.nals = list(nals)
             self.units = [("nal", n) for n in nals]
@@ -542,14 +563,60 @@ def group_access_units(nals: List[bytes]) -> List[List[bytes]]:
     return aus
 
 
+def group_access_units_hevc(nals: List[bytes]) -> List[List[bytes]]:
+    """Agrupa NALs HEVC em access units: um AU comeca no primeiro NAL VCL (0..31) com
+    first_slice_segment_in_pic_flag = 1 (bit alto do 3o byte), incluindo os VPS/SPS/PPS/AUD/SEI
+    prefixo que o precedem; SEI sufixo, EOS e EOB ficam no AU corrente."""
+    aus: List[List[bytes]] = []
+    cur: List[bytes] = []
+    cur_vcl = False
+    for nal in nals:
+        if len(nal) < 2:
+            continue
+        t = hevc_type(nal)
+        if t <= 31:
+            first_slice = len(nal) > 2 and bool(nal[2] & 0x80)
+            if cur_vcl and first_slice:
+                aus.append(cur)
+                cur, cur_vcl = [], False
+            cur.append(nal)
+            cur_vcl = True
+        elif t in (H_VPS, H_SPS, H_PPS, H_AUD, H_SEI_PREFIX) or 41 <= t <= 44 or 48 <= t <= 55:
+            if cur_vcl:
+                aus.append(cur)
+                cur, cur_vcl = [], False
+            cur.append(nal)
+        else:
+            cur.append(nal)
+    if cur_vcl:
+        aus.append(cur)
+    return aus
+
+
 class VideoClip:
-    def __init__(self, width: int, height: int, fps: int, bitrate_kbps: int, h264: bytes):
-        nals = split_annexb(h264)
-        self.sps = next((n for n in nals if (n[0] & 0x1F) == NAL_SPS), None)
-        self.pps = next((n for n in nals if (n[0] & 0x1F) == NAL_PPS), None)
-        if self.sps is None or self.pps is None:
-            raise RuntimeError("o ffmpeg nao gerou SPS/PPS (repeat-headers)")
-        self.aus = [AccessUnit(g, self.sps, self.pps) for g in group_access_units(nals)]
+    def __init__(self, width: int, height: int, fps: int, bitrate_kbps: int, bitstream: bytes, codec: str = "h264"):
+        if codec not in CODECS:
+            raise ValueError("codec de video desconhecido: %s" % codec)
+        self.codec = codec
+        nals = split_annexb(bitstream)
+        self.vps: Optional[bytes] = None
+        if codec == "hevc":
+            nals = [n for n in nals if len(n) >= 2]
+            self.vps = next((n for n in nals if hevc_type(n) == H_VPS), None)
+            self.sps = next((n for n in nals if hevc_type(n) == H_SPS), None)
+            self.pps = next((n for n in nals if hevc_type(n) == H_PPS), None)
+            if self.vps is None or self.sps is None or self.pps is None:
+                raise RuntimeError("o ffmpeg nao gerou VPS/SPS/PPS (repeat-headers)")
+            params = [self.vps, self.sps, self.pps]
+            groups = group_access_units_hevc(nals)
+        else:
+            self.sps = next((n for n in nals if (n[0] & 0x1F) == NAL_SPS), None)
+            self.pps = next((n for n in nals if (n[0] & 0x1F) == NAL_PPS), None)
+            if self.sps is None or self.pps is None:
+                raise RuntimeError("o ffmpeg nao gerou SPS/PPS (repeat-headers)")
+            params = [self.sps, self.pps]
+            groups = group_access_units(nals)
+        self.aus = [AccessUnit(g, params, codec) for g in groups]
         if not self.aus or not self.aus[0].key:
             raise RuntimeError("o clipe de video deve comecar em IDR")
         self.width, self.height, self.fps, self.bitrate_kbps = width, height, fps, bitrate_kbps
@@ -605,18 +672,28 @@ def _run_ffmpeg(ffmpeg: str, args: List[str]) -> None:
 
 
 def make_video_clip(ffmpeg: str, width: int, height: int, fps: int, bitrate_kbps: int,
-                    keyframe_ms: int, nframes: int) -> VideoClip:
+                    keyframe_ms: int, nframes: int, codec: str = "h264") -> VideoClip:
     gop = max(1, round(fps * keyframe_ms / 1000.0))
+    src = ["-f", "lavfi", "-i", "testsrc2=size=%dx%d:rate=%d" % (width, height, fps),
+           "-frames:v", str(nframes), "-pix_fmt", "yuv420p"]
     with tempfile.TemporaryDirectory(prefix="bspsim_") as tmp:
-        out = os.path.join(tmp, "v.h264")
-        _run_ffmpeg(ffmpeg, [
-            "-f", "lavfi", "-i", "testsrc2=size=%dx%d:rate=%d" % (width, height, fps),
-            "-frames:v", str(nframes), "-pix_fmt", "yuv420p", "-c:v", "libx264",
-            "-preset", "ultrafast", "-tune", "zerolatency", "-bf", "0", "-g", str(gop),
-            "-threads", "1", "-x264-params", "repeat-headers=1:aud=0:scenecut=0",
-            "-b:v", "%dk" % bitrate_kbps, "-f", "h264", out])
+        if codec == "hevc":
+            # como o encoder do app: sem B-frames, GOP fixo e VPS/SPS/PPS repetidos em todo IRAP
+            out = os.path.join(tmp, "v.hevc")
+            _run_ffmpeg(ffmpeg, src + [
+                "-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency", "-g", str(gop),
+                "-x265-params", "keyint=%d:min-keyint=%d:scenecut=0:bframes=0:repeat-headers=1:aud=0:info=0:"
+                "frame-threads=1:log-level=error" % (gop, gop),
+                "-b:v", "%dk" % bitrate_kbps, "-f", "hevc", out])
+        else:
+            out = os.path.join(tmp, "v.h264")
+            _run_ffmpeg(ffmpeg, src + [
+                "-c:v", "libx264",
+                "-preset", "ultrafast", "-tune", "zerolatency", "-bf", "0", "-g", str(gop),
+                "-threads", "1", "-x264-params", "repeat-headers=1:aud=0:scenecut=0",
+                "-b:v", "%dk" % bitrate_kbps, "-f", "h264", out])
         with open(out, "rb") as f:
-            return VideoClip(width, height, fps, bitrate_kbps, f.read())
+            return VideoClip(width, height, fps, bitrate_kbps, f.read(), codec)
 
 
 def make_audio_clip(ffmpeg: str, seconds: float, bitrate_kbps: int = 96) -> AudioClip:
@@ -703,6 +780,42 @@ def packetize_h264_unit(unit: Tuple[str, object], max_payload: int = MAX_PAYLOAD
     return out
 
 
+def packetize_hevc_unit(unit: Tuple[str, object], max_payload: int = MAX_PAYLOAD) -> List[bytes]:
+    """Payloads RTP (RFC 7798, sem DONL) de uma unidade, no formato do HevcRtpPacketizer do app:
+    AP (tipo 48) com VPS+SPS+PPS, NAL unica, ou FU (tipo 49) com S/E e o tipo original."""
+    kind, val = unit
+    if kind == "ap":
+        nals: List[bytes] = val  # type: ignore[assignment]
+        body = b"".join(struct.pack(">H", len(n)) + n for n in nals)
+        if len(nals) >= 2 and 2 + len(body) <= max_payload:
+            forbidden = 0
+            layer = tid = 0xFF
+            for n in nals:
+                forbidden |= n[0] & 0x80
+                layer = min(layer, ((n[0] & 0x01) << 5) | (n[1] >> 3))
+                tid = min(tid, n[1] & 0x07)
+            hdr = bytes([forbidden | (H_AP << 1) | (layer >> 5), ((layer & 0x1F) << 3) | tid])
+            return [hdr + body]
+        return [x for nal in nals for x in packetize_hevc_unit(("nal", nal), max_payload)]
+    nal: bytes = val  # type: ignore[assignment]
+    if len(nal) <= max_payload:
+        return [nal]
+    h0, h1 = nal[0], nal[1]
+    ntype = hevc_type(nal)
+    data = nal[2:]
+    step = max_payload - 3
+    out = []
+    for off in range(0, len(data), step):
+        chunk = data[off:off + step]
+        fu = ntype | (0x80 if off == 0 else 0) | (0x40 if off + step >= len(data) else 0)
+        out.append(bytes([(h0 & 0x81) | (H_FU << 1), h1, fu]) + chunk)
+    return out
+
+
+def packetize_unit(codec: str, unit: Tuple[str, object], max_payload: int = MAX_PAYLOAD) -> List[bytes]:
+    return packetize_hevc_unit(unit, max_payload) if codec == "hevc" else packetize_h264_unit(unit, max_payload)
+
+
 def packetize_aac(frame: bytes) -> bytes:
     """RFC 3640 AAC-hbr: AU-headers-length(16 bits)=16 | AU-header(13 bits tamanho, 3 bits indice 0) | AU."""
     if len(frame) > 0x1FFF or len(frame) + 4 > MAX_PAYLOAD:
@@ -774,7 +887,7 @@ class Engine:
         ts = self.video_ts(index / clip.fps)
         payloads: List[bytes] = []
         for unit in au.units:
-            payloads.extend(packetize_h264_unit(unit))
+            payloads.extend(packetize_unit(clip.codec, unit))
         n = len(payloads)
         return [self._build(self.vs, "v", ts, 1 if i == n - 1 else 0, p, index) for i, p in enumerate(payloads)]
 
@@ -984,9 +1097,12 @@ def json_line(obj: dict) -> bytes:
 
 
 def video_fields(vclip: VideoClip, vssrc: int) -> dict:
-    return {"codec": "h264", "width": vclip.width, "height": vclip.height, "fps": vclip.fps,
-            "bitrateKbps": vclip.bitrate_kbps, "ssrc": vssrc, "pt": 96,
-            "sps": b64(vclip.sps), "pps": b64(vclip.pps), "orientation": 0}
+    out = {"codec": vclip.codec, "width": vclip.width, "height": vclip.height, "fps": vclip.fps,
+           "bitrateKbps": vclip.bitrate_kbps, "ssrc": vssrc, "pt": 96}
+    if vclip.vps is not None:
+        out["vps"] = b64(vclip.vps)            # so no HEVC, como o WELCOME do app
+    out.update({"sps": b64(vclip.sps), "pps": b64(vclip.pps), "orientation": 0})
+    return out
 
 
 def audio_fields(aclip: AudioClip, assrc: int) -> dict:
@@ -1865,10 +1981,17 @@ class Session:
             if legacy and not good:
                 log.warning("[%s] receptor usou a prova LEGADA ('HELLO' em vez de 'BSP-HELLO')", self.tag)
         caps = hello.get("caps") if isinstance(hello.get("caps"), dict) else {}
-        for key, want in (("video", "h264"), ("audio", "aac")):
+        vcodec = self.server.vclip.codec
+        for key, want in (("video", vcodec), ("audio", "aac")):
             lst = caps.get(key)
-            if isinstance(lst, list) and want not in lst:
-                raise _Abort("sem %s em comum" % key, "CODEC")
+            if not isinstance(lst, list):
+                continue
+            names = {str(x).lower() for x in lst}
+            if want == "hevc" and "h265" in names:
+                names.add("hevc")
+            if want not in names:
+                # o app reinicia em H.264 quando o receptor nao tem HEVC; o simulador so recusa
+                raise _Abort("sem %s em comum (%s)" % (key, want), "CODEC")
         aead = bool(srv.aead_enabled and caps.get("aead") is True)
         self.nack = bool(caps.get("nack") is True and not self.cfg.no_nack)
         want_fec = bool(caps.get("fec") is True and self.cfg.fec != "off")
@@ -2055,13 +2178,13 @@ class SourceServer:
                  cfg.fps, cfg.bitrate_kbps)
         nframes = max(cfg.fps, round(cfg.clip_seconds * cfg.fps))
         self.vclip = make_video_clip(ffmpeg, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps,
-                                     cfg.keyframe_interval_ms, nframes)
+                                     cfg.keyframe_interval_ms, nframes, cfg.codec)
         self.aclip = make_audio_clip(ffmpeg, cfg.clip_seconds, cfg.audio_bitrate_kbps)
         self.vclip2: Optional[VideoClip] = None
         if cfg.format_change_after is not None:
             w2, h2 = cfg.format_change_size
             self.vclip2 = make_video_clip(ffmpeg, w2, h2, cfg.fps, cfg.bitrate_kbps, cfg.keyframe_interval_ms,
-                                          nframes)
+                                          nframes, cfg.codec)
         self.tcp: Optional[socket.socket] = None
         self.fb: Optional[socket.socket] = None
         self.tcp_port = 0
@@ -2113,7 +2236,8 @@ class SourceServer:
 
     def _txt(self) -> List[str]:
         c = self.cfg
-        return ["v=2", "id=%s" % self.device_id, "name=%s" % c.name, "vc=h264", "ac=aac",
+        vc = "h264,hevc" if c.codec == "hevc" else "h264"   # como o app: H.264 primeiro
+        return ["v=2", "id=%s" % self.device_id, "name=%s" % c.name, "vc=%s" % vc, "ac=aac",
                 "res=%dx%d@%d" % (c.width, c.height, c.fps), "auth=link", "link=8080",
                 "st=%s" % ("live" if self.streaming_now() else "idle")]
 
@@ -2273,6 +2397,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--width", type=int, default=640, help="largura do video, par (padrao: 640)")
     g.add_argument("--height", type=int, default=360, help="altura do video, par (padrao: 360)")
     g.add_argument("--fps", type=int, default=30, help="quadros por segundo (padrao: 30)")
+    g.add_argument("--codec", choices=CODECS, default="h264",
+                   help="codec de video: h264 (padrao) ou hevc (libx265; AP/FU da RFC 7798, como o app)")
     g.add_argument("--bitrate-kbps", type=int, default=4000, help="bitrate do video em kbps (padrao: 4000)")
     g.add_argument("--audio-bitrate-kbps", type=int, default=96, help="bitrate do AAC em kbps (padrao: 96)")
     g.add_argument("--keyframe-interval-ms", type=int, default=2000, help="intervalo de IDR (padrao: 2000)")
@@ -2344,6 +2470,8 @@ def _validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
             parser.error("seq inicial deve estar em 0..65535")
     if not args.dump_capture and not args.no_auth and not args.token:
         parser.error("informe --token (ou --no-auth)")
+    if args.dump_capture and args.codec != "h264":
+        parser.error("--dump-capture so gera H.264 (o depacketizador de referencia e de H.264)")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -5,6 +5,8 @@
 # ffmpeg (o simulador o usa para gerar o video/audio de teste).
 # Fase 2: compara o cenario de 3% de perda sem recuperacao (receptor da Fase 1), so com NACK, so com FEC e
 # com NACK + FEC (quadros entregues de ~30*segundos esperados, maior buraco, PLIs).
+# HEVC: o simulador com --codec hevc (libx265 no ffmpeg) empacota como o app; cenarios limpo, com perda e
+# receptor sem HEVC (ERROR CODEC).
 # Uso: tools/run-bsp-e2e.sh [segundos_por_cenario=6]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -66,6 +68,32 @@ run --caps nack perda3_so_nack $PERDA
 run --caps fec perda3_so_fec $PERDA
 run perda_e_reordenacao $PERDA
 run duplicados --duplicate 5 --jitter 10 --seed 3 --rtcp-sr
+# ---- HEVC (H.265): o simulador empacota como o app (AP com VPS+SPS+PPS antes do IRAP, FU, RFC 7798)
+# e o WELCOME leva codec "hevc" + vps; o receptor (core/) remonta e confere os NALs VCL de cada quadro.
+run hevc_limpo --codec hevc
+run hevc_perda $PERDA --codec hevc
+# Receptor sem HEVC (caps.video=["h264"]): a fonte HEVC tem de recusar com ERROR CODEC (o app reinicia
+# em H.264; o simulador so recusa).
+"$PY" "$ROOT/scripts-python/bsp_source_sim.py" --token "$TOKEN" --port "$PORT" --feedback-port "$FB" \
+  --width 640 --height 360 --fps 30 --bitrate-kbps 1500 --codec hevc >"$OUT/sim_hevc_sem_caps.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 60); do
+  "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(('127.0.0.1', $PORT)) == 0 else 1)" \
+    2>/dev/null && break
+  sleep 0.5
+done
+echo "=== cenario: hevc_sem_caps (receptor so com h264)"
+"$OUT/bsp_core_client" 127.0.0.1 "$PORT" "$TOKEN" 2 "nack,fec,h264only" >"$OUT/client_hevc_sem_caps.log" 2>&1
+if grep -q "ERROR da fonte: CODEC" "$OUT/client_hevc_sem_caps.log"; then
+  echo "receptor sem HEVC recebeu ERROR CODEC OK"
+else
+  echo "FALHA: receptor sem HEVC deveria receber ERROR CODEC"; cat "$OUT/client_hevc_sem_caps.log"; fail=1
+fi
+kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+sleep 1
+for c in hevc_limpo hevc_perda; do
+  if grep -q "WELCOME: .* hevc " "$OUT/client_$c.log"; then echo "$c: WELCOME com codec hevc OK"; else echo "FALHA: $c sem WELCOME hevc"; fail=1; fi
+done
 campo() { grep -o "$2=[0-9.]*" "$OUT/client_$1.log" | head -n 1 | cut -d= -f2; }
 esperados=$((SECS * 30))
 echo "=== 3% de perda: quadros entregues de ~$esperados (30 fps x ${SECS} s)"

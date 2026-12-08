@@ -1,4 +1,6 @@
 // BSP: desempacotadores H.264 (RFC 6184), HEVC (RFC 7798), AAC-hbr (RFC 3640), Opus (RFC 7587).
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -262,6 +264,81 @@ TEST(bsp_depack_hevc_ap_fu_roundtrip_and_loss)
 	CHECK(f.out.empty());
 	CHECK(f.d.take_frame_lost());
 	CHECK(f.d.waiting_for_key());
+}
+
+// Vetores cruzados: tests/data/hevc_bdsm_vectors.txt tem os pacotes RTP que o HevcRtpPacketizer do app
+// (BDSM, core-media/.../bsp/HevcCrossVectorTest.kt, mesmo arquivo nos dois repositorios) gera para 5
+// quadros: AP com VPS+SPS+PPS antes do IDR, FU com S/E, NAL unica, duas fatias, AP reinjetado antes de
+// um CRA sem parametros no quadro e a volta do seq 65535 -> 0. Cada quadro tem de sair byte a byte.
+TEST(bsp_depack_hevc_cross_vectors_from_bdsm)
+{
+	struct VecPkt {
+		uint16_t seq = 0;
+		bool marker = false;
+		Bytes payload;
+	};
+	struct VecFrame {
+		uint32_t ts = 0;
+		bool key = false;
+		std::vector<Bytes> nals;
+		std::vector<VecPkt> pkts;
+	};
+	std::string here = __FILE__;
+	size_t sl = here.find_last_of("/\\");
+	std::ifstream in((sl == std::string::npos ? std::string(".") : here.substr(0, sl)) + "/data/hevc_bdsm_vectors.txt");
+	CHECK(in.good());
+	std::vector<VecFrame> frames;
+	std::string line;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.empty() || line[0] == '#')
+			continue;
+		std::istringstream ls(line);
+		std::string kind, h;
+		ls >> kind;
+		if (kind == "frame") {
+			unsigned long ts = 0;
+			int key = 0;
+			ls >> ts >> key;
+			VecFrame fr;
+			fr.ts = (uint32_t)ts;
+			fr.key = key != 0;
+			frames.push_back(fr);
+		} else if (kind == "nal" && !frames.empty()) {
+			ls >> h;
+			frames.back().nals.push_back(hex(h));
+		} else if (kind == "pkt" && !frames.empty()) {
+			unsigned seq = 0;
+			int marker = 0;
+			ls >> seq >> marker >> h;
+			VecPkt p;
+			p.seq = (uint16_t)seq;
+			p.marker = marker != 0;
+			p.payload = hex(h);
+			frames.back().pkts.push_back(p);
+		}
+	}
+	CHECK_EQ(frames.size(), (size_t)5);
+	VideoDepacketizer d(NalCodec::Hevc);
+	int64_t t = 0;
+	size_t packets = 0;
+	for (const auto &fr : frames) {
+		std::vector<VideoAu> out;
+		for (const auto &p : fr.pkts) {
+			d.push(p.seq, fr.ts, p.marker, p.payload.data(), p.payload.size(), t += 1000, out);
+			++packets;
+		}
+		CHECK_EQ(out.size(), (size_t)1);
+		if (out.size() != 1)
+			continue;
+		CHECK(out[0].data == annexb(fr.nals));
+		CHECK_EQ(out[0].key, fr.key);
+		CHECK_EQ(out[0].rtp_ts, fr.ts);
+	}
+	CHECK_EQ(packets, (size_t)11);
+	CHECK(!d.take_frame_lost());
+	CHECK(!d.waiting_for_key());
 }
 
 TEST(bsp_bitstream_split_and_avcc)
